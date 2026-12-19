@@ -1,18 +1,14 @@
 # 구현 계획
 
-## 2026-11-15: 현재 상태와 다음 작업
+## v1.0.0 이후
 
-이 섹션이 현재 우선순위이며 아래 기존 섹션은 이력이다.
+- [x] 선택 설치, 설치 중단 복구, 사용량 보존, 모델 목록 조회와 실행 검증 분리, 단일 설치용 코드 및 독립 검토 절차.
+- [x] [Windows 단일 Codex 세션의 Entire 실증](entire-live-validation.md)과 전체 영수증 조회 회귀 테스트 반영.
+- [ ] OpenCode·Pi의 실제 계정별 프로필과 작업자 검증.
+- [ ] Windows·Linux·WSL에서 v1의 실제 Orca 작업자 검증. CI의 파일·모의 테스트와 구분한다.
+- [ ] agy가 조정자인 실행, 선택형 판단 API의 동의된 실제 호출 검증.
 
-- [x] OMP 지원 코드·배포: `eb4e1fa`, CI 6/6 success(run 43640377796).
-- [x] OMP 실제 검증: `omp-haiku`, model `anthropic/claude-haiku-5-5`, effort `medium`, Dispatch `ctx_4a679fc9ba52`, `verify-profile` verified.
-- [ ] OpenCode·Pi 로컬 프로필 추가와 실제 검증: `omp models`/`opencode models`로 계정별 selector를 확인하고 OMP와 같은 절차(worker-start → worker-show → verify-profile)로 등록한다.
-- [ ] 만료·실행 파일 변경 기본 프로필 재검증: `light`, `standard`, `deep`, `review` 등 기본 후보가 blocked이므로 에이전트별 `setup` 후 새 Dispatch로 다시 검증한다.
-- [ ] Windows/Linux/WSL 실제 실행 검증.
-- [ ] AGY 조정자 역할과 Jev 실제 API 호출 검증.
-- [ ] Entire 1차 실증: 아래 `Entire 선택형 연동과 후속 TODO` 항목을 그대로 유지한다.
-
-실제 근거는 [검증 결과](VALIDATION.md)를 따른다.
+[검증 결과](VALIDATION.md)에서 관찰한 환경과 범위를 확인한다.
 
 ## Entire 선택형 연동과 후속 TODO
 
@@ -20,13 +16,13 @@
 
 - [x] 선택형 Entire 가이드, 운영 체크포인트·작업자 보고·정리 절차 연결.
 - [x] 네 에이전트 설치 생명주기 검증, 독립 복원 시나리오 검토, 로컬 설정·훅 연결·코드 브랜치 푸시 실험.
-- [ ] 1차 실증 잔여: 같은 Windows 호스트에서 Codex 프로필 검증·usage 조회를 준비하고, 사용자가 실제 프로젝트 훅 신뢰를 검토한 뒤 단일 Codex CLI 세션 수집을 확인한다. 실제 에이전트 환경의 Entire 경로 해석도 확인한다. 이후 trailer/checkpoint/session 연결, 세션 종료 후 재조회, 생성된 기록의 로컬 push 억제를 입증한다. 현재 route blocked·trust_review_needed로 미완료다.
+- [x] 단일 Codex 세션 수집, trailer와 커밋 연결, 회수 뒤 재조회와 로컬 전송 억제 확인.
 - [ ] 2차 CLI 진단: 1차의 실제 출력·버전 계약을 확인한 뒤 읽기 전용 설치·버전·활성화·훅·전송 설정 진단을 `kit.py`에 추가한다. 자동 설치·활성화는 포함하지 않는다.
 - [ ] 2차 비공개 원격: 사용자가 대상 저장소를 지정한 뒤 접근 권한, 코드/기록 전송 분리, 업로드 대상 확인, 실패 처리를 검증한다. 로컬 기본값을 원격 전송으로 자동 변경하지 않는다.
 - [ ] 지원 범위 확대: 별도 워크트리 두 개의 세션 귀속·통합·정리 후 조회, Orca 구조화 채팅, Claude·AGY·Grok, 다른 OS를 각각 검증한다.
 - [ ] 검색·장기 메모리: 로컬 조회 효용 평가 후 Entire 검색·brain의 저장·전송 범위를 별도 결정한다.
 
-실제 검증과 차단 사유는 [검증 결과](VALIDATION.md)를 따른다. 1차 실증 미완료를 구현·문서·모의 테스트 통과와 구분한다.
+## 이전 작업 기록
 
 2026-10-30
 
