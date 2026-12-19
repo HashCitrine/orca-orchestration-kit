@@ -1,4 +1,5 @@
 """Local quota observations, atomic state locking, Codex App Server and Orca rate limit adapters."""
+
 import contextlib
 import errno
 import hashlib
@@ -18,9 +19,20 @@ DEFAULT_GROUPS = {'codex': ['codex'], 'claude': ['claude']}
 AUTOMATIC_EFFORTS = ('low', 'medium', 'high')
 EFFORT_ORDER = {'low': 0, 'medium': 1, 'high': 2}
 AUTH_ERROR_HINTS = (
-    'auth', 'login', 'logged out', 'logged_out', 'signed out', 'signed_out',
-    'sign in', 'sign_in', 'unauthenticated', 'unauthorized', 'no account',
-    'no_account', 'credential', 'token',
+    'auth',
+    'login',
+    'logged out',
+    'logged_out',
+    'signed out',
+    'signed_out',
+    'sign in',
+    'sign_in',
+    'unauthenticated',
+    'unauthorized',
+    'no account',
+    'no_account',
+    'credential',
+    'token',
 )
 
 _LOCK_GUARD = threading.Lock()
@@ -97,6 +109,7 @@ def _acquire_os_lock(file_obj, timeout):
     deadline = None if timeout is None else time.monotonic() + timeout
     if os.name == 'nt':
         import msvcrt
+
         if os.fstat(fd).st_size == 0:
             file_obj.write(b'\0')
             file_obj.flush()
@@ -111,6 +124,7 @@ def _acquire_os_lock(file_obj, timeout):
                 time.sleep(0.005)
     else:
         import fcntl
+
         if deadline is None:
             fcntl.flock(fd, fcntl.LOCK_EX)
             return
@@ -135,10 +149,12 @@ def _release_os_lock(file_obj):
     fd = file_obj.fileno()
     if os.name == 'nt':
         import msvcrt
+
         file_obj.seek(0)
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     else:
         import fcntl
+
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
@@ -151,7 +167,7 @@ def locked(state, name='.state.lock', timeout=30.0):
         raise ValueError('timeout must be None or a non-negative finite number')
     directory = Path(state)
     directory.mkdir(parents=True, exist_ok=True)
-    if (directory/name).is_symlink():
+    if (directory / name).is_symlink():
         raise ValueError("lock path must not be a symbolic link")
     lock_path = directory.resolve() / name
     key = str(lock_path)
@@ -195,10 +211,16 @@ def locked(state, name='.state.lock', timeout=30.0):
 
 
 def _valid_record(row):
-    return (isinstance(row,dict) and all(isinstance(row.get(k),str) and row[k]
-            for k in ("agent","account","group","source")) and
-            all(_is_number(row.get(k)) for k in ("window_minutes","resets_at","observed_at","remaining_percent"))
-            and row["window_minutes"]>0 and 0 <= row["remaining_percent"] <= 100)
+    return (
+        isinstance(row, dict)
+        and all(isinstance(row.get(k), str) and row[k] for k in ("agent", "account", "group", "source"))
+        and all(
+            _is_number(row.get(k))
+            for k in ("window_minutes", "resets_at", "observed_at", "remaining_percent")
+        )
+        and row["window_minutes"] > 0
+        and 0 <= row["remaining_percent"] <= 100
+    )
 
 
 def load(state):
@@ -211,9 +233,15 @@ def load(state):
     return {
         **data,
         'active': dict(data.get('active', {})) if isinstance(data.get('active', {}), dict) else {},
-        'records': [r for r in data.get('records',[]) if _valid_record(r)] if isinstance(data.get('records',[]),list) else [],
-        'issues': [i for i in data.get('issues',[]) if isinstance(i,dict)] if isinstance(data.get('issues',[]),list) else [],
-        'account_errors': dict(data.get('account_errors', {})) if isinstance(data.get('account_errors', {}), dict) else {},
+        'records': [r for r in data.get('records', []) if _valid_record(r)]
+        if isinstance(data.get('records', []), list)
+        else [],
+        'issues': [i for i in data.get('issues', []) if isinstance(i, dict)]
+        if isinstance(data.get('issues', []), list)
+        else [],
+        'account_errors': dict(data.get('account_errors', {}))
+        if isinstance(data.get('account_errors', {}), dict)
+        else {},
     }
 
 
@@ -222,7 +250,13 @@ def save(state, data):
 
 
 def policy(config):
-    p = {'enabled': True, 'ttl_seconds': 300, 'conserve_percent': 20, 'protect_percent': 5, 'alternatives': {}}
+    p = {
+        'enabled': True,
+        'ttl_seconds': 300,
+        'conserve_percent': 20,
+        'protect_percent': 5,
+        'alternatives': {},
+    }
     supplied = config.get('usage', {})
     if not isinstance(supplied, dict) or set(supplied) - set(p):
         raise ValueError('invalid usage settings')
@@ -245,12 +279,20 @@ def policy(config):
 def observe(state, agent, account, group, remaining, minutes, reset, source='manual', now=None):
     now = time.time() if now is None else now
     if (
-        not isinstance(agent, str) or not agent
-        or not isinstance(account, str) or not account
-        or not isinstance(group, str) or not group
-        or not _is_number(remaining) or not 0 <= remaining <= 100
-        or not _is_number(minutes) or not float(minutes).is_integer() or int(minutes) <= 0
-        or not _is_number(reset) or not _is_number(now) or reset <= now
+        not isinstance(agent, str)
+        or not agent
+        or not isinstance(account, str)
+        or not account
+        or not isinstance(group, str)
+        or not group
+        or not _is_number(remaining)
+        or not 0 <= remaining <= 100
+        or not _is_number(minutes)
+        or not float(minutes).is_integer()
+        or int(minutes) <= 0
+        or not _is_number(reset)
+        or not _is_number(now)
+        or reset <= now
     ):
         raise ValueError('invalid quota observation')
     minutes_int = int(minutes)
@@ -269,7 +311,8 @@ def observe(state, agent, account, group, remaining, minutes, reset, source='man
         d['active'][agent] = account
         d['account_errors'].pop(agent, None)
         d['records'] = [
-            r for r in d['records']
+            r
+            for r in d['records']
             if not (
                 r['agent'] == agent
                 and r['account'] == account
@@ -313,12 +356,14 @@ def status(state, profile, config, now=None):
     applicable = set(groups) | {'account'}
     windows = []
     rows = [
-        r for r in d['records']
+        r
+        for r in d['records']
         if r.get('agent') == agent and r.get('account') == account and r.get('group') in applicable
     ]
     for key in {(r['group'], r['window_minutes']) for r in rows}:
         eligible = [
-            r for r in rows
+            r
+            for r in rows
             if (r['group'], r['window_minutes']) == key
             and 0 <= now - r['observed_at'] <= p['ttl_seconds']
             and r['resets_at'] > now
@@ -339,9 +384,13 @@ def status(state, profile, config, now=None):
         if igroup is not None and igroup not in applicable:
             continue
         imin = issue.get('window_minutes')
-        if igroup is not None and imin is not None and any(
-            w['group'] == igroup and w['window_minutes'] == imin and w['observed_at'] >= obs
-            for w in windows
+        if (
+            igroup is not None
+            and imin is not None
+            and any(
+                w['group'] == igroup and w['window_minutes'] == imin and w['observed_at'] >= obs
+                for w in windows
+            )
         ):
             continue
         applicable_issues.append(issue)
@@ -366,8 +415,10 @@ def status(state, profile, config, now=None):
 
     minimum = min(r['remaining_percent'] for r in windows)
     level = (
-        'protected' if minimum <= p['protect_percent']
-        else 'conserve' if minimum <= p['conserve_percent']
+        'protected'
+        if minimum <= p['protect_percent']
+        else 'conserve'
+        if minimum <= p['conserve_percent']
         else 'normal'
     )
     all_known_windows_fresh = all(
@@ -440,7 +491,7 @@ def codex_read(executable):
         deadline = time.monotonic() + 15
         while True:
             try:
-                v = messages.get(timeout=max(.01, deadline - time.monotonic()))
+                v = messages.get(timeout=max(0.01, deadline - time.monotonic()))
             except queue.Empty:
                 raise ValueError('Codex usage request timed out') from None
             if v is None:
@@ -450,19 +501,23 @@ def codex_read(executable):
             if v.get('id') == i:
                 if 'error' in v:
                     raise ValueError('Codex usage request unsupported or unauthorized')
-                if not isinstance(v.get('result'),dict):
+                if not isinstance(v.get('result'), dict):
                     raise ValueError('Invalid Codex usage result')
                 return v['result']
             if time.monotonic() > deadline:
                 raise ValueError('Codex usage request timed out')
 
     try:
-        request(1, 'initialize', {'clientInfo': {'name': 'orca_quota', 'version': '1.0'}, 'capabilities': {}})
+        request(
+            1, 'initialize', {'clientInfo': {'name': 'orca_quota', 'version': '1.0'}, 'capabilities': {}}
+        )
         send({'method': 'initialized'})
         a = request(2, 'account/read', {'refreshToken': False}).get('account')
         if not isinstance(a, dict) or not (a.get('id') or a.get('accountId') or a.get('email')):
             raise ValueError('Codex account identity unavailable')
-        identity = hashlib.sha256(str(a.get('id') or a.get('accountId') or a['email']).encode()).hexdigest()[:24]
+        identity = hashlib.sha256(
+            str(a.get('id') or a.get('accountId') or a['email']).encode()
+        ).hexdigest()[:24]
         limits = request(3, 'account/rateLimits/read')
         b = request(4, 'account/read', {'refreshToken': False}).get('account')
         if a != b:
@@ -495,9 +550,15 @@ def _classify_provider_error(status_val, error_val):
 def _classify_codex_error(exc):
     text = str(exc).lower()
     if 'changed during refresh' in text:
-        return ('account_changed', 'Codex account changed during refresh; previous account observations not used')
+        return (
+            'account_changed',
+            'Codex account changed during refresh; previous account observations not used',
+        )
     if 'account identity unavailable' in text or 'unauthorized' in text or 'unauthenticated' in text:
-        return ('auth_required', 'account authentication or login required; previous account observations not used')
+        return (
+            'auth_required',
+            'account authentication or login required; previous account observations not used',
+        )
     return ('refresh_failed', 'refresh failed; previous account observations not used')
 
 
@@ -508,7 +569,9 @@ def _safe_account_suffix(raw_id):
     return hashlib.sha256(cleaned.encode('utf-8')).hexdigest()[:16]
 
 
-def _make_issue(agent, account, group, window_minutes, window_name, field, code, reason, observed_at, source):
+def _make_issue(
+    agent, account, group, window_minutes, window_name, field, code, reason, observed_at, source
+):
     return {
         'agent': agent,
         'account': account,
@@ -529,58 +592,132 @@ def _extract_positive_int(raw):
     return None
 
 
-def _parse_window(agent, account, group, window, observed_at, source, minutes_key, reset_scale, window_name=None):
+def _parse_window(
+    agent, account, group, window, observed_at, source, minutes_key, reset_scale, window_name=None
+):
     valid_group = group.strip() if isinstance(group, str) and group.strip() else None
     if not isinstance(window, dict):
         return None, _make_issue(
-            agent, account, valid_group, None, window_name, 'window',
-            'invalid_window', 'window entry is not an object', observed_at, source,
+            agent,
+            account,
+            valid_group,
+            None,
+            window_name,
+            'window',
+            'invalid_window',
+            'window entry is not an object',
+            observed_at,
+            source,
         )
     minutes = _extract_positive_int(window.get(minutes_key))
     if valid_group is None:
         return None, _make_issue(
-            agent, account, None, minutes, window_name, 'group',
-            'missing_group', 'quota group is missing or invalid', observed_at, source,
+            agent,
+            account,
+            None,
+            minutes,
+            window_name,
+            'group',
+            'missing_group',
+            'quota group is missing or invalid',
+            observed_at,
+            source,
         )
     raw_minutes = window.get(minutes_key)
     if raw_minutes is None:
         return None, _make_issue(
-            agent, account, valid_group, None, window_name, minutes_key,
-            'missing_window_minutes', minutes_key + ' is null or missing', observed_at, source,
+            agent,
+            account,
+            valid_group,
+            None,
+            window_name,
+            minutes_key,
+            'missing_window_minutes',
+            minutes_key + ' is null or missing',
+            observed_at,
+            source,
         )
     if minutes is None:
         return None, _make_issue(
-            agent, account, valid_group, None, window_name, minutes_key,
-            'invalid_window_minutes', minutes_key + ' must be a positive integer', observed_at, source,
+            agent,
+            account,
+            valid_group,
+            None,
+            window_name,
+            minutes_key,
+            'invalid_window_minutes',
+            minutes_key + ' must be a positive integer',
+            observed_at,
+            source,
         )
     raw_used = window.get('usedPercent')
     if raw_used is None:
         return None, _make_issue(
-            agent, account, valid_group, minutes, window_name, 'usedPercent',
-            'missing_used_percent', 'usedPercent is null or missing', observed_at, source,
+            agent,
+            account,
+            valid_group,
+            minutes,
+            window_name,
+            'usedPercent',
+            'missing_used_percent',
+            'usedPercent is null or missing',
+            observed_at,
+            source,
         )
     if not _is_number(raw_used) or not 0 <= float(raw_used) <= 100:
         return None, _make_issue(
-            agent, account, valid_group, minutes, window_name, 'usedPercent',
-            'invalid_used_percent', 'usedPercent must be a finite number between 0 and 100', observed_at, source,
+            agent,
+            account,
+            valid_group,
+            minutes,
+            window_name,
+            'usedPercent',
+            'invalid_used_percent',
+            'usedPercent must be a finite number between 0 and 100',
+            observed_at,
+            source,
         )
     raw_reset = window.get('resetsAt')
     if raw_reset is None:
         return None, _make_issue(
-            agent, account, valid_group, minutes, window_name, 'resetsAt',
-            'missing_reset', 'resetsAt is null or missing', observed_at, source,
+            agent,
+            account,
+            valid_group,
+            minutes,
+            window_name,
+            'resetsAt',
+            'missing_reset',
+            'resetsAt is null or missing',
+            observed_at,
+            source,
         )
     if not _is_number(raw_reset) or float(raw_reset) <= 0:
         return None, _make_issue(
-            agent, account, valid_group, minutes, window_name, 'resetsAt',
-            'invalid_reset', 'resetsAt must be a positive finite timestamp', observed_at, source,
+            agent,
+            account,
+            valid_group,
+            minutes,
+            window_name,
+            'resetsAt',
+            'invalid_reset',
+            'resetsAt must be a positive finite timestamp',
+            observed_at,
+            source,
         )
     used = float(raw_used)
     reset = float(raw_reset) / reset_scale
     if not math.isfinite(reset):
         return None, _make_issue(
-            agent, account, valid_group, minutes, window_name, 'resetsAt',
-            'invalid_reset', 'resetsAt must be a positive finite timestamp', observed_at, source,
+            agent,
+            account,
+            valid_group,
+            minutes,
+            window_name,
+            'resetsAt',
+            'invalid_reset',
+            'resetsAt must be a positive finite timestamp',
+            observed_at,
+            source,
         )
     return {
         'agent': agent,
@@ -604,13 +741,19 @@ def orca_window(agent, account, group, window, updated):
 def orca_parse(payload, agent):
     """Parse an Orca account list payload for one agent, separating account failures from window errors."""
     if not isinstance(payload, dict) or payload.get('ok') is False:
-        raise _AccountError('invalid_response', 'invalid Orca quota response; previous account observations not used')
+        raise _AccountError(
+            'invalid_response', 'invalid Orca quota response; previous account observations not used'
+        )
     result = payload.get('result')
     if not isinstance(result, dict):
-        raise _AccountError('invalid_response', 'invalid Orca quota response; previous account observations not used')
+        raise _AccountError(
+            'invalid_response', 'invalid Orca quota response; previous account observations not used'
+        )
     limits = result.get('rateLimits')
     if not isinstance(limits, dict):
-        raise _AccountError('invalid_response', 'invalid Orca quota response; previous account observations not used')
+        raise _AccountError(
+            'invalid_response', 'invalid Orca quota response; previous account observations not used'
+        )
 
     if agent == 'grok':
         entry = limits.get('grok')
@@ -622,17 +765,23 @@ def orca_parse(payload, agent):
         raise _AccountError('adapter_unavailable', 'automatic adapter unavailable; use manual input')
 
     if not isinstance(entry, dict):
-        raise _AccountError('provider_unavailable', 'provider quota unavailable; previous account observations not used')
+        raise _AccountError(
+            'provider_unavailable', 'provider quota unavailable; previous account observations not used'
+        )
     if entry.get('status') != 'ok' or entry.get('error'):
         code, reason = _classify_provider_error(entry.get('status'), entry.get('error'))
         raise _AccountError(code, reason)
 
     raw_updated = entry.get('updatedAt')
     if not _is_number(raw_updated) or float(raw_updated) <= 0:
-        raise _AccountError('invalid_response', 'invalid provider updatedAt; previous account observations not used')
+        raise _AccountError(
+            'invalid_response', 'invalid provider updatedAt; previous account observations not used'
+        )
     updated = float(raw_updated) / 1000.0
     if not math.isfinite(updated):
-        raise _AccountError('invalid_response', 'invalid provider updatedAt; previous account observations not used')
+        raise _AccountError(
+            'invalid_response', 'invalid provider updatedAt; previous account observations not used'
+        )
 
     records = []
     issues = []
@@ -644,7 +793,9 @@ def orca_parse(payload, agent):
             w = entry.get(slot)
             if w is None:
                 continue
-            rec, err = _parse_window(agent, account, 'grok', w, updated, 'orca', 'windowMinutes', 1000.0, window_name=slot)
+            rec, err = _parse_window(
+                agent, account, 'grok', w, updated, 'orca', 'windowMinutes', 1000.0, window_name=slot
+            )
             if rec is not None:
                 records.append(rec)
             elif err is not None:
@@ -654,7 +805,7 @@ def orca_parse(payload, agent):
         active = _safe_account_suffix(claude_info.get('activeAccountId')) or 'system'
         target = limits.get('claudeTarget') if isinstance(limits.get('claudeTarget'), dict) else {}
         runtime = target.get('runtime') or 'host'
-        if runtime not in ('host','wsl','local'):
+        if runtime not in ('host', 'wsl', 'local'):
             runtime = _safe_account_suffix(runtime) or 'unknown'
         account = 'orca:' + str(active) + ':' + str(runtime)
         slots = [
@@ -665,7 +816,9 @@ def orca_parse(payload, agent):
         for group, slot, w in slots:
             if w is None:
                 continue
-            rec, err = _parse_window(agent, account, group, w, updated, 'orca', 'windowMinutes', 1000.0, window_name=slot)
+            rec, err = _parse_window(
+                agent, account, group, w, updated, 'orca', 'windowMinutes', 1000.0, window_name=slot
+            )
             if rec is not None:
                 records.append(rec)
             elif err is not None:
@@ -676,10 +829,14 @@ def orca_parse(payload, agent):
         account = 'orca:antigravity:' + suffix if suffix else 'orca:antigravity'
         buckets = entry.get('buckets')
         if not isinstance(buckets, list):
-            raise _AccountError('invalid_response', 'invalid antigravity buckets; previous account observations not used')
+            raise _AccountError(
+                'invalid_response', 'invalid antigravity buckets; previous account observations not used'
+            )
         for b in buckets:
             group = b.get('group') if isinstance(b, dict) else None
-            rec, err = _parse_window(agent, account, group, b, updated, 'orca', 'windowMinutes', 1000.0, window_name=None)
+            rec, err = _parse_window(
+                agent, account, group, b, updated, 'orca', 'windowMinutes', 1000.0, window_name=None
+            )
             if rec is not None:
                 records.append(rec)
             elif err is not None:
@@ -695,7 +852,9 @@ def orca_records(payload, agent):
 def codex_parse(account, response, now=None):
     """Parse a Codex rateLimits response, separating valid windows from per-window errors."""
     if not isinstance(response, dict):
-        raise _AccountError('invalid_response', 'invalid Codex quota response; previous account observations not used')
+        raise _AccountError(
+            'invalid_response', 'invalid Codex quota response; previous account observations not used'
+        )
     now = time.time() if now is None else now
     buckets = response.get('rateLimitsByLimitId')
     if not isinstance(buckets, dict) or not buckets:
@@ -706,23 +865,51 @@ def codex_parse(account, response, now=None):
     for group, bucket in buckets.items():
         valid_group = group.strip() if isinstance(group, str) and group.strip() else None
         if not isinstance(bucket, dict):
-            issues.append(_make_issue(
-                'codex', account, valid_group, None, None, 'bucket',
-                'invalid_window', 'Codex bucket entry is not an object', now, 'automatic',
-            ))
+            issues.append(
+                _make_issue(
+                    'codex',
+                    account,
+                    valid_group,
+                    None,
+                    None,
+                    'bucket',
+                    'invalid_window',
+                    'Codex bucket entry is not an object',
+                    now,
+                    'automatic',
+                )
+            )
             continue
         if valid_group is None:
-            issues.append(_make_issue(
-                'codex', account, None, None, None, 'group',
-                'missing_group', 'Codex limit group is missing or invalid', now, 'automatic',
-            ))
+            issues.append(
+                _make_issue(
+                    'codex',
+                    account,
+                    None,
+                    None,
+                    None,
+                    'group',
+                    'missing_group',
+                    'Codex limit group is missing or invalid',
+                    now,
+                    'automatic',
+                )
+            )
             continue
         for slot in ('primary', 'secondary'):
             w = bucket.get(slot)
             if w is None:
                 continue
             rec, err = _parse_window(
-                'codex', account, valid_group, w, now, 'automatic', 'windowDurationMins', 1.0, window_name=slot,
+                'codex',
+                account,
+                valid_group,
+                w,
+                now,
+                'automatic',
+                'windowDurationMins',
+                1.0,
+                window_name=slot,
             )
             if rec is not None:
                 records.append(rec)
@@ -736,25 +923,23 @@ def _begin_refresh(state, agent):
     with locked(state):
         data = load(state)
         counters = data.setdefault("refresh_generations", {})
-        counters[agent] = counters.get(agent,0) + 1
-        save(state,data)
+        counters[agent] = counters.get(agent, 0) + 1
+        save(state, data)
         return counters[agent]
 
 
 def _commit_refresh(state, agent, account, records, issues, generation):
     with locked(state):
         d = load(state)
-        if d.get('refresh_generations',{}).get(agent)!=generation:
+        if d.get('refresh_generations', {}).get(agent) != generation:
             return False
         d['active'][agent] = account
         d['account_errors'].pop(agent, None)
         d['records'] = [
-            r for r in d['records']
-            if not (r.get('agent') == agent and r.get('source') in AUTOMATIC)
+            r for r in d['records'] if not (r.get('agent') == agent and r.get('source') in AUTOMATIC)
         ] + records
         d['issues'] = [
-            i for i in d['issues']
-            if not (i.get('agent') == agent and i.get('source') in AUTOMATIC)
+            i for i in d['issues'] if not (i.get('agent') == agent and i.get('source') in AUTOMATIC)
         ] + issues
         save(state, d)
         return True
@@ -763,12 +948,11 @@ def _commit_refresh(state, agent, account, records, issues, generation):
 def _commit_account_error(state, agent, code, reason, generation):
     with locked(state):
         d = load(state)
-        if d.get('refresh_generations',{}).get(agent)!=generation:
+        if d.get('refresh_generations', {}).get(agent) != generation:
             return False
         d['active'].pop(agent, None)
         d['issues'] = [
-            i for i in d['issues']
-            if not (i.get('agent') == agent and i.get('source') in AUTOMATIC)
+            i for i in d['issues'] if not (i.get('agent') == agent and i.get('source') in AUTOMATIC)
         ]
         d['account_errors'][agent] = {
             'agent': agent,
@@ -799,14 +983,22 @@ def refresh(state, config, agent='codex', orca_reader=None):
             'windows': [],
             'issues': [],
         }
-    generation = _begin_refresh(state,agent)
-    superseded = {"status":"unknown","agent":agent,"windows":[],"complete":False,
-                  "reason_code":"superseded","reason":"a newer refresh has started"}
+    generation = _begin_refresh(state, agent)
+    superseded = {
+        "status": "unknown",
+        "agent": agent,
+        "windows": [],
+        "complete": False,
+        "reason_code": "superseded",
+        "reason": "a newer refresh has started",
+    }
     try:
         # Run external CLI / IPC reads and parsing outside the state lock.
         if agent != 'codex':
             if orca_reader is None:
-                raise _AccountError('refresh_failed', 'Orca reader unavailable; previous account observations not used')
+                raise _AccountError(
+                    'refresh_failed', 'Orca reader unavailable; previous account observations not used'
+                )
             payload = orca_reader()
             account, records, issues = orca_parse(payload, agent)
             source = 'orca'
@@ -819,7 +1011,7 @@ def refresh(state, config, agent='codex', orca_reader=None):
             records, issues = codex_parse(account, response)
             source = 'automatic'
 
-        if not _commit_refresh(state, agent, account, records, issues,generation):
+        if not _commit_refresh(state, agent, account, records, issues, generation):
             return superseded
 
         if records and not issues:
@@ -870,7 +1062,7 @@ def refresh(state, config, agent='codex', orca_reader=None):
         }
     except _AccountError as exc:
         # Identity may have changed; never reuse an old account after refresh failure.
-        if not _commit_account_error(state, agent, exc.code, exc.reason,generation):
+        if not _commit_account_error(state, agent, exc.code, exc.reason, generation):
             return superseded
         return {
             'status': 'unknown',
@@ -884,7 +1076,7 @@ def refresh(state, config, agent='codex', orca_reader=None):
         }
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
         reason = 'refresh failed; previous account observations not used'
-        if not _commit_account_error(state, agent, 'refresh_failed', reason,generation):
+        if not _commit_account_error(state, agent, 'refresh_failed', reason, generation):
             return superseded
         return {
             'status': 'unknown',
@@ -913,14 +1105,18 @@ def select(base, config, state, task_type, resolve, compare_effort=True):
                 continue
             # Always enforce the alternative's own automatic effort ceiling (low|medium|high),
             # even when the baseline profile has effort_mode == 'none'.
-            if alternative.get('effort_mode') != 'none' and alternative.get('effort') not in AUTOMATIC_EFFORTS:
+            if (
+                alternative.get('effort_mode') != 'none'
+                and alternative.get('effort') not in AUTOMATIC_EFFORTS
+            ):
                 continue
             fixed = alternative.get('effort_mode') == 'none' or base.get('effort_mode') == 'none'
             if (
                 compare_effort
                 and not fixed
                 and task_type != 'simple'
-                and EFFORT_ORDER.get(alternative.get('effort'), -1) < EFFORT_ORDER.get(base.get('effort'), 99)
+                and EFFORT_ORDER.get(alternative.get('effort'), -1)
+                < EFFORT_ORDER.get(base.get('effort'), 99)
             ):
                 continue
             other = status(state, alternative, config)

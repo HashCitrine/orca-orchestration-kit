@@ -18,8 +18,10 @@ def workspace_key():
 
 
 def _id(value):
-    return isinstance(value, str) and bool(value.strip()) and not any(
-        char.isspace() or not char.isprintable() for char in value
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and not any(char.isspace() or not char.isprintable() for char in value)
     )
 
 
@@ -49,8 +51,14 @@ def _orca_models(data):
 def _cli_models(agent, executable):
     args = ["models"] if agent == "agy" else ["models", "--json", "--no-extensions"]
     output = subprocess.run(
-        [executable, *args], timeout=30, check=True, stdin=subprocess.DEVNULL,
-        capture_output=True, text=True, encoding="utf-8", errors="replace"
+        [executable, *args],
+        timeout=30,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     ).stdout
     if agent == "agy":
         return [_model(line.split("\t", 1)[0], None) for line in output.splitlines() if "\t" in line]
@@ -88,7 +96,8 @@ def discover(config, agents, read, agent_ids):
                 if rows and isinstance(stamp, (float, int)) and stamp > 0:
                     source.update(
                         status="ok" if data.get("origin") == "probe" else "unconfirmed",
-                        fetched_at=stamp / 1000, models=rows,
+                        fetched_at=stamp / 1000,
+                        models=rows,
                         workspace_specific=data.get("modelsDifferByWorkspace") is True,
                         workspace=workspace_key(),
                     )
@@ -100,8 +109,13 @@ def discover(config, agents, read, agent_ids):
             try:
                 rows = _cli_models(agent, config.get("executables", {}).get(agent, agent))
                 if rows:
-                    source.update(status="ok", fetched_at=time.time(), models=rows,
-                                  workspace_specific=True, workspace=workspace_key())
+                    source.update(
+                        status="ok",
+                        fetched_at=time.time(),
+                        models=rows,
+                        workspace_specific=True,
+                        workspace=workspace_key(),
+                    )
             except DISCOVERY_ERRORS:
                 pass
     return results
@@ -116,8 +130,11 @@ def _match(agent, profile, rows):
         return match
     if profile["effort_mode"] == "embedded":
         return next((row for row in rows if row["id"] + "-" + effort == model), None)
-    supported = [e for e in ("low", "medium", "high", "xhigh", "max", "ultra")
-                 if any(row["id"] == model + "-" + e for row in rows)]
+    supported = [
+        e
+        for e in ("low", "medium", "high", "xhigh", "max", "ultra")
+        if any(row["id"] == model + "-" + e for row in rows)
+    ]
     return _model(model, supported) if supported else None
 
 
@@ -128,8 +145,8 @@ def lookup(catalog, profile, now=None):
     item = catalog.get(agent, {})
     result = {"status": "unknown"}
     if item.get("orca_installed") is False:
-        fresh = 0 <= now - item.get("checked_at",0) <= CACHE_SECONDS
-        return {"status":"not_installed" if fresh else "stale"}
+        fresh = 0 <= now - item.get("checked_at", 0) <= CACHE_SECONDS
+        return {"status": "not_installed" if fresh else "stale"}
     applicable = []
     for source in item.get("sources", []):
         if source.get("workspace_specific") and source.get("workspace") != workspace_key():
@@ -143,7 +160,9 @@ def lookup(catalog, profile, now=None):
         applicable.append(source)
     if not applicable:
         if item and result["status"] == "unknown":
-            result["status"] = "not_installed" if item.get("orca_installed") is False else "discovery_failed"
+            result["status"] = (
+                "not_installed" if item.get("orca_installed") is False else "discovery_failed"
+            )
         return result
     result.update(status="available", sources=[s["name"] for s in applicable])
     supported = None

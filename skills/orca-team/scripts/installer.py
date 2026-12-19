@@ -29,6 +29,7 @@ Guarantees
 Manifest v1: {"version": 1, "files": {abs_path: {"sha256": hex, "agents": [..]}}}. The flat v0
 manifest {abs_path: sha256} is still read; ownership is derived from the destination roots.
 """
+
 import hashlib
 import json
 import os
@@ -49,18 +50,22 @@ class InstallConflict(ValueError):
 
     def __init__(self, conflicts):
         self.conflicts = conflicts
-        super().__init__('\n'.join(_PREFIX[c['kind']]+c['path'] for c in conflicts))
+        super().__init__('\n'.join(_PREFIX[c['kind']] + c['path'] for c in conflicts))
 
 
 class RollbackIncomplete(OSError):
     """A failed install could not fully undo itself; the next run reconciles via the journal."""
 
 
-_PREFIX = {'symlink': 'symlink conflict: ', 'user_file': 'user file conflict, preserved: ',
-           'blocked': 'path conflict, preserved: '}
+_PREFIX = {
+    'symlink': 'symlink conflict: ',
+    'user_file': 'user file conflict, preserved: ',
+    'blocked': 'path conflict, preserved: ',
+}
 
 
 # --- small seams (tests patch these to inject failures) -------------------------------------
+
 
 def _publish(tmp, path):
     os.replace(tmp, path)
@@ -71,7 +76,7 @@ def _unlink(path):
 
 
 def _write_manifest(path, data):
-    tmp = Path(path).with_name('.manifest.'+secrets.token_hex(6)+'.tmp')
+    tmp = Path(path).with_name('.manifest.' + secrets.token_hex(6) + '.tmp')
     try:
         _stage(tmp, data, 0o600)
         os.replace(tmp, path)
@@ -81,7 +86,7 @@ def _write_manifest(path, data):
 
 
 def _restore(path, data, mode):
-    tmp = Path(path).with_name('.'+Path(path).name+'.orca-'+secrets.token_hex(6)+'.tmp')
+    tmp = Path(path).with_name('.' + Path(path).name + '.orca-' + secrets.token_hex(6) + '.tmp')
     try:
         _stage(tmp, data, mode)
         os.replace(tmp, path)
@@ -97,6 +102,7 @@ def _guard(path, boundary):
 
 
 # --- primitives -------------------------------------------------------------------------------
+
 
 def _digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -163,13 +169,13 @@ def _problem(path, boundary):
     for item in reversed(chain):
         below = boundary is None or (item != boundary and boundary in item.parents)
         if below and os.path.islink(item):
-            return 'symlink', 'symbolic link in path: '+str(item)
+            return 'symlink', 'symbolic link in path: ' + str(item)
         try:
             info = os.lstat(item)
         except (FileNotFoundError, NotADirectoryError):
             return None
         if item != path and not stat.S_ISDIR(info.st_mode):
-            return 'blocked', 'not a directory: '+str(item)
+            return 'blocked', 'not a directory: ' + str(item)
     return None
 
 
@@ -183,6 +189,7 @@ def _missing_dirs(directory):
 
 
 # --- manifest ---------------------------------------------------------------------------------
+
 
 def _is_digest(value):
     return isinstance(value, str) and len(value) == 64 and set(value) <= _HEX
@@ -200,11 +207,11 @@ def _agent_list(value, path):
 
 def _load(state):
     """-> (raw_bytes_or_None, entries {key: {'sha','agents','next'}})."""
-    path = Path(state)/MANIFEST
+    path = Path(state) / MANIFEST
     if not os.path.lexists(path):
         return None, {}
     if not _is_plain_file(path):
-        raise _bad(path,'manifest must be a regular file')
+        raise _bad(path, 'manifest must be a regular file')
     raw_bytes = path.read_bytes()
     try:
         raw = json.loads(raw_bytes.decode('utf-8'))
@@ -223,26 +230,32 @@ def _load(state):
             raise _bad(path, 'unsupported layout')
         for key, entry in raw['files'].items():
             if not os.path.isabs(key) or not isinstance(entry, dict):
-                raise _bad(path, 'bad entry '+key)
+                raise _bad(path, 'bad entry ' + key)
             sha = entry.get('sha256')
             if sha is not None and not _is_digest(sha):
-                raise _bad(path, 'bad digest for '+key)
+                raise _bad(path, 'bad digest for ' + key)
             nxt = entry.get('next')
             if nxt is not None:
-                if not isinstance(nxt, dict) or (nxt.get('sha256') is not None and not _is_digest(nxt.get('sha256'))):
-                    raise _bad(path, 'bad journal for '+key)
+                if not isinstance(nxt, dict) or (
+                    nxt.get('sha256') is not None and not _is_digest(nxt.get('sha256'))
+                ):
+                    raise _bad(path, 'bad journal for ' + key)
                 tmp = nxt.get('tmp')
                 pattern = r'\.' + re.escape(Path(key).name) + r'\.orca-[0-9a-f]{12}\.tmp'
-                if tmp is not None and (not isinstance(tmp,str) or not re.fullmatch(pattern,tmp)):
-                    raise _bad(path, 'bad journal temp name for '+key)
-                nxt = {'sha': nxt.get('sha256'), 'agents': _agent_list(nxt.get('agents', []), path), 'tmp': tmp}
+                if tmp is not None and (not isinstance(tmp, str) or not re.fullmatch(pattern, tmp)):
+                    raise _bad(path, 'bad journal temp name for ' + key)
+                nxt = {
+                    'sha': nxt.get('sha256'),
+                    'agents': _agent_list(nxt.get('agents', []), path),
+                    'tmp': tmp,
+                }
             elif sha is None:
-                raise _bad(path, 'entry without digest: '+key)
+                raise _bad(path, 'entry without digest: ' + key)
             entries[key] = {'sha': sha, 'agents': _agent_list(entry.get('agents', []), path), 'next': nxt}
     else:
         for key, sha in raw.items():  # v0: flat {path: sha256}
             if not os.path.isabs(key) or not _is_digest(sha):
-                raise _bad(path, 'unrecognised entry '+str(key))
+                raise _bad(path, 'unrecognised entry ' + str(key))
             entries[key] = {'sha': sha, 'agents': set(), 'next': None, 'v0': True}
     for key in entries:
         candidate = Path(key)
@@ -260,7 +273,9 @@ def _dump(entries):
             nxt = entry['next']
             item['next'] = {'sha256': nxt['sha'], 'agents': sorted(nxt['agents']), 'tmp': nxt['tmp']}
         files[key] = item
-    return (json.dumps({'version': VERSION, 'files': files}, ensure_ascii=False, indent=2)+'\n').encode('utf-8')
+    return (json.dumps({'version': VERSION, 'files': files}, ensure_ascii=False, indent=2) + '\n').encode(
+        'utf-8'
+    )
 
 
 def _public(entries):
@@ -270,8 +285,8 @@ def _public(entries):
 
 def _under(path, base):
     parts = Path(path).parts
-    want = base.parts+(NAME,)
-    return parts[:len(want)] == want
+    want = base.parts + (NAME,)
+    return parts[: len(want)] == want
 
 
 def _reconcile(entries):
@@ -286,7 +301,7 @@ def _reconcile(entries):
             settled[key] = entry
             continue
         if nxt['tmp']:
-            temps.append((Path(key).with_name(nxt['tmp']),nxt['sha']))
+            temps.append((Path(key).with_name(nxt['tmp']), nxt['sha']))
         disk = _disk(key)
         if nxt['sha'] is not None and disk == nxt['sha']:
             settled[key] = {'sha': nxt['sha'], 'agents': set(nxt['agents']), 'next': None}
@@ -301,22 +316,23 @@ def _reconcile(entries):
 
 # --- planning -----------------------------------------------------------------------------------
 
+
 def _source_files(source):
     source = Path(source)
     if not source.is_dir():
-        raise ValueError('source directory not found: '+str(source))
+        raise ValueError('source directory not found: ' + str(source))
     files = {}
     for path in sorted(source.rglob('*')):
         relative = path.relative_to(source)
         if path.is_symlink():
-            raise ValueError('symlink in install source: '+str(path))
-        if '__pycache__' in relative.parts or path.suffix in ('.pyc','.pyo') or not path.is_file():
+            raise ValueError('symlink in install source: ' + str(path))
+        if '__pycache__' in relative.parts or path.suffix in ('.pyc', '.pyo') or not path.is_file():
             continue
         data = path.read_bytes()
         mode = (stat.S_IMODE(path.stat().st_mode) & 0o755) | 0o600
         files[relative] = (data, mode, _digest(data))
     if not files:
-        raise ValueError('source contains no files: '+str(source))
+        raise ValueError('source contains no files: ' + str(source))
     return files
 
 
@@ -332,9 +348,9 @@ def _validate(destinations, agents, remove, update):
         try:
             root = Path(root)
         except TypeError:
-            raise ValueError('invalid skills root for '+agent)
+            raise ValueError('invalid skills root for ' + agent)
         if not root.is_absolute():
-            raise ValueError('skill roots must be absolute: '+agent)
+            raise ValueError('skill roots must be absolute: ' + agent)
         lexical[agent] = Path(os.path.abspath(root))
         real[agent] = Path(os.path.realpath(root))
     if agents is None:
@@ -358,11 +374,11 @@ def _normalise(entries, lexical, real):
         for agent in real:
             for base in (lexical[agent], real[agent]):
                 if _under(key, base):
-                    canon = str(real[agent]/Path(*Path(key).parts[len(base.parts):]))
+                    canon = str(real[agent] / Path(*Path(key).parts[len(base.parts) :]))
                     if entry.get('v0'):
                         owners.add(agent)
         if canon in result:
-            raise ValueError('invalid manifest: two records resolve to '+canon)
+            raise ValueError('invalid manifest: two records resolve to ' + canon)
         result[canon] = dict(entry, agents=owners)
     return result
 
@@ -380,7 +396,9 @@ def _plan(files, real, entries, selected, remove, update):
     if remove:
         targets = list(selected or real)
     elif update and not explicit:
-        installed = {o for key, e in entries.items() if os.path.lexists(key) for o in e['agents'] if o in known}
+        installed = {
+            o for key, e in entries.items() if os.path.lexists(key) for o in e['agents'] if o in known
+        }
         targets = [a for a in real if a in installed]
     else:
         targets = list(selected or real)
@@ -391,14 +409,32 @@ def _plan(files, real, entries, selected, remove, update):
     if not remove:
         for agent in targets:
             for relative, (data, mode, digest) in files.items():
-                key = str(real[agent]/NAME/relative)
-                item = desired.setdefault(key, {'data': data, 'mode': mode, 'digest': digest,
-                                               'agents': set(), 'boundary': real[agent]})
+                key = str(real[agent] / NAME / relative)
+                item = desired.setdefault(
+                    key,
+                    {
+                        'data': data,
+                        'mode': mode,
+                        'digest': digest,
+                        'agents': set(),
+                        'boundary': real[agent],
+                    },
+                )
                 item['agents'].add(agent)
 
-    plan = {'ops': [], 'conflicts': [], 'entries': {}, 'created': [], 'updated': [], 'removed': [],
-            'unchanged': [], 'missing': [], 'forgotten': [], 'targets': targets,
-            'skipped_agents': [a for a in real if a not in scope]}
+    plan = {
+        'ops': [],
+        'conflicts': [],
+        'entries': {},
+        'created': [],
+        'updated': [],
+        'removed': [],
+        'unchanged': [],
+        'missing': [],
+        'forgotten': [],
+        'targets': targets,
+        'skipped_agents': [a for a in real if a not in scope],
+    }
 
     def conflict(key, kind, reason):
         plan['conflicts'].append({'path': key, 'kind': kind, 'reason': reason})
@@ -410,7 +446,7 @@ def _plan(files, real, entries, selected, remove, update):
         in_scope = {o for o in owners if o in scope or (not explicit and o not in known)}
         legacy = bool(entry) and not explicit and not owners
         add = item['agents'] if item else set()
-        keep = owners-in_scope
+        keep = owners - in_scope
         new_owners = keep | add
         boundary = item['boundary'] if item else _boundary(key, real)
 
@@ -424,7 +460,9 @@ def _plan(files, real, entries, selected, remove, update):
             disk = _disk(key)
             if entry is None:
                 if disk is None:
-                    plan['ops'].append({'op': 'create', 'key': key, 'item': item, 'owners': new_owners, 'old': None})
+                    plan['ops'].append(
+                        {'op': 'create', 'key': key, 'item': item, 'owners': new_owners, 'old': None}
+                    )
                     plan['created'].append(key)
                     plan['entries'][key] = {'sha': item['digest'], 'agents': new_owners, 'next': None}
                 else:
@@ -435,19 +473,32 @@ def _plan(files, real, entries, selected, remove, update):
                     plan['missing'].append(key)
                     plan['entries'][key] = entry
                 else:
-                    plan['ops'].append({'op': 'create', 'key': key, 'item': item, 'owners': new_owners, 'old': entry['sha']})
+                    plan['ops'].append(
+                        {
+                            'op': 'create',
+                            'key': key,
+                            'item': item,
+                            'owners': new_owners,
+                            'old': entry['sha'],
+                        }
+                    )
                     plan['created'].append(key)
                     plan['entries'][key] = {'sha': item['digest'], 'agents': new_owners, 'next': None}
             elif disk == item['digest']:
                 plan['unchanged'].append(key)
                 plan['entries'][key] = {'sha': item['digest'], 'agents': new_owners, 'next': None}
             elif disk == entry['sha']:
-                plan['ops'].append({'op': 'update', 'key': key, 'item': item, 'owners': new_owners, 'old': entry['sha']})
+                plan['ops'].append(
+                    {'op': 'update', 'key': key, 'item': item, 'owners': new_owners, 'old': entry['sha']}
+                )
                 plan['updated'].append(key)
                 plan['entries'][key] = {'sha': item['digest'], 'agents': new_owners, 'next': None}
             else:
-                conflict(key, 'user_file', 'modified since it was installed' if disk != _NOT_FILE
-                         else 'is not a regular file')
+                conflict(
+                    key,
+                    'user_file',
+                    'modified since it was installed' if disk != _NOT_FILE else 'is not a regular file',
+                )
                 plan['entries'][key] = entry
         elif entry and (in_scope or legacy):
             if new_owners:  # another agent still needs the file: release ownership only
@@ -465,8 +516,11 @@ def _plan(files, real, entries, selected, remove, update):
                 plan['ops'].append({'op': 'delete', 'key': key, 'old': entry['sha'], 'boundary': boundary})
                 plan['removed'].append(key)
             else:
-                conflict(key, 'user_file', 'modified since it was installed' if disk != _NOT_FILE
-                         else 'is not a regular file')
+                conflict(
+                    key,
+                    'user_file',
+                    'modified since it was installed' if disk != _NOT_FILE else 'is not a regular file',
+                )
                 plan['entries'][key] = entry
         elif entry:
             if skipped_default and owners and not os.path.lexists(key):
@@ -477,17 +531,26 @@ def _plan(files, real, entries, selected, remove, update):
 
 
 def _summary(plan, remove, update, dry_run):
-    removed_files = len(plan['removed'])+len(plan['forgotten'])
-    return {'dry_run': dry_run, 'action': 'remove' if remove else 'update' if update else 'install',
-            'agents': plan['targets'], 'skipped_agents': plan['skipped_agents'],
-            'created': sorted(plan['created']), 'updated': sorted(plan['updated']),
-            'removed': sorted(plan['removed']), 'unchanged': sorted(plan['unchanged']),
-            'missing': sorted(plan['missing']), 'forgotten': sorted(plan['forgotten']),
-            'conflicts': list(plan['conflicts']),
-            'managed_files': len(plan['entries']), 'removed_files': removed_files}
+    removed_files = len(plan['removed']) + len(plan['forgotten'])
+    return {
+        'dry_run': dry_run,
+        'action': 'remove' if remove else 'update' if update else 'install',
+        'agents': plan['targets'],
+        'skipped_agents': plan['skipped_agents'],
+        'created': sorted(plan['created']),
+        'updated': sorted(plan['updated']),
+        'removed': sorted(plan['removed']),
+        'unchanged': sorted(plan['unchanged']),
+        'missing': sorted(plan['missing']),
+        'forgotten': sorted(plan['forgotten']),
+        'conflicts': list(plan['conflicts']),
+        'managed_files': len(plan['entries']),
+        'removed_files': removed_files,
+    }
 
 
 # --- execution ------------------------------------------------------------------------------------
+
 
 def _execute(plan, state, original_bytes, base_entries, temps_to_clean, dirty):
     state = Path(state)
@@ -495,8 +558,13 @@ def _execute(plan, state, original_bytes, base_entries, temps_to_clean, dirty):
     final = plan['entries']
     if not ops and not dirty:
         return
-    ctx = {'state': state, 'manifest': state/MANIFEST, 'original': original_bytes,
-           'created_dirs': [], 'journal': False}
+    ctx = {
+        'state': state,
+        'manifest': state / MANIFEST,
+        'original': original_bytes,
+        'created_dirs': [],
+        'journal': False,
+    }
     undo = []
     try:
         for directory in _missing_dirs(state):
@@ -515,9 +583,11 @@ def _execute(plan, state, original_bytes, base_entries, temps_to_clean, dirty):
                 else:
                     op['tmp'] = '.%s.orca-%s.tmp' % (Path(key).name, secrets.token_hex(6))
                     nxt = {'sha': op['item']['digest'], 'agents': set(op['owners']), 'tmp': op['tmp']}
-                journal[key] = {'sha': old['sha'] if old else None,
-                                'agents': set(old['agents']) if old else set(),
-                                'next': nxt}
+                journal[key] = {
+                    'sha': old['sha'] if old else None,
+                    'agents': set(old['agents']) if old else set(),
+                    'next': nxt,
+                }
             _write_manifest(ctx['manifest'], _dump(journal))
             ctx['journal'] = True
             for op in ops:
@@ -526,8 +596,9 @@ def _execute(plan, state, original_bytes, base_entries, temps_to_clean, dirty):
     except BaseException as exc:
         errors = _rollback(undo, ctx)
         if errors and isinstance(exc, Exception):
-            raise RollbackIncomplete('install failed (%s); rollback incomplete: %s; rerun to recover'
-                                     % (exc, '; '.join(errors))) from exc
+            raise RollbackIncomplete(
+                'install failed (%s); rollback incomplete: %s; rerun to recover' % (exc, '; '.join(errors))
+            ) from exc
         raise
     for op in ops:
         if op['op'] == 'delete':
@@ -563,7 +634,7 @@ def _apply(op, undo, ctx):
     undo.append(('tmp', tmp))
     _guard(path, item["boundary"])
     if _disk(path) != (None if op["op"] == "create" else _digest(data)):
-        raise InstallConflict([{"path":key,"kind":"user_file","reason":"modified while staging"}])
+        raise InstallConflict([{"path": key, "kind": "user_file", "reason": "modified while staging"}])
     _publish(tmp, path)
 
 
@@ -626,7 +697,18 @@ def _prune(key):
 
 # --- public ---------------------------------------------------------------------------------------
 
-def install(source, destinations, state, remove=False, *, agents=None, dry_run=False, update=False, home_boundary=None):
+
+def install(
+    source,
+    destinations,
+    state,
+    remove=False,
+    *,
+    agents=None,
+    dry_run=False,
+    update=False,
+    home_boundary=None,
+):
     """Install, update or remove the skill. See the module docstring for semantics.
 
     Returns {'managed_files', 'removed_files', 'dry_run', 'action', 'agents', 'skipped_agents',
@@ -652,9 +734,14 @@ def install(source, destinations, state, remove=False, *, agents=None, dry_run=F
         return result
     if plan['conflicts']:
         raise InstallConflict(plan['conflicts'])
-    temps = [t for t, digest in temps if _is_plain_file(t) and not _problem(t, _boundary(str(t), real)) and _disk(t)==digest]
-    dirty = (any(e.get('v0') or e.get('next') for e in entries.values())
-             or _public(plan['entries']) != _public(settled))
+    temps = [
+        t
+        for t, digest in temps
+        if _is_plain_file(t) and not _problem(t, _boundary(str(t), real)) and _disk(t) == digest
+    ]
+    dirty = any(e.get('v0') or e.get('next') for e in entries.values()) or _public(
+        plan['entries']
+    ) != _public(settled)
     _execute(plan, state, original_bytes, settled, temps, dirty)
     return result
 

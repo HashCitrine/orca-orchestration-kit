@@ -27,16 +27,36 @@ class UsageV1Tests(unittest.TestCase):
     def test_q1_agy_single_null_reset_preserves_other_group_and_blocks_incomplete_spare(self):
         now = time.time()
         buckets = [
-            {'group': 'Gemini Models', 'windowMinutes': 10080, 'usedPercent': 97, 'resetsAt': 1000 * (now + 700)},
-            {'group': 'Gemini Models', 'windowMinutes': 300, 'usedPercent': 2, 'resetsAt': 1000 * (now + 700)},
-            {'group': 'Claude and GPT models', 'windowMinutes': 10080, 'usedPercent': 8, 'resetsAt': 1000 * (now + 700)},
+            {
+                'group': 'Gemini Models',
+                'windowMinutes': 10080,
+                'usedPercent': 97,
+                'resetsAt': 1000 * (now + 700),
+            },
+            {
+                'group': 'Gemini Models',
+                'windowMinutes': 300,
+                'usedPercent': 2,
+                'resetsAt': 1000 * (now + 700),
+            },
+            {
+                'group': 'Claude and GPT models',
+                'windowMinutes': 10080,
+                'usedPercent': 8,
+                'resetsAt': 1000 * (now + 700),
+            },
             {'group': 'Claude and GPT models', 'windowMinutes': 300, 'usedPercent': 0, 'resetsAt': None},
         ]
         payload = {
             'ok': True,
             'result': {
                 'rateLimits': {
-                    'antigravity': {'status': 'ok', 'error': None, 'updatedAt': now * 1000, 'buckets': buckets},
+                    'antigravity': {
+                        'status': 'ok',
+                        'error': None,
+                        'updatedAt': now * 1000,
+                        'buckets': buckets,
+                    },
                 },
             },
         }
@@ -72,17 +92,31 @@ class UsageV1Tests(unittest.TestCase):
 
         # Ensure select() does NOT treat the incomplete group as spare capacity.
         base = {
-            'agent': 'agy', 'model': 'gemini-4-neon', 'effort': 'high', 'effort_mode': 'flag',
-            'profile': 'gemini', 'quota_groups': ['Gemini Models'],
-            'status': 'ready', 'explicit': False, 'upgrades': 0, 'reason': 'design/normal',
+            'agent': 'agy',
+            'model': 'gemini-4-neon',
+            'effort': 'high',
+            'effort_mode': 'flag',
+            'profile': 'gemini',
+            'quota_groups': ['Gemini Models'],
+            'status': 'ready',
+            'explicit': False,
+            'upgrades': 0,
+            'reason': 'design/normal',
             'launch_args': ['--agent', 'antigravity', '--model', 'gemini-4-neon', '--effort', 'high'],
         }
         alt = {
-            **base, 'profile': 'agy-claude', 'quota_groups': ['Claude and GPT models'],
+            **base,
+            'profile': 'agy-claude',
+            'quota_groups': ['Claude and GPT models'],
             'model': 'claude-sonnet-5-5',
         }
-        selected = usage.select(base, {'usage': {'alternatives': {'design': ['agy-claude']}}},
-                                self.state, 'design', lambda _: alt)
+        selected = usage.select(
+            base,
+            {'usage': {'alternatives': {'design': ['agy-claude']}}},
+            self.state,
+            'design',
+            lambda _: alt,
+        )
         self.assertEqual(selected['status'], 'blocked')
         self.assertEqual(selected['blocked_reason'], 'quota_protected')
 
@@ -91,14 +125,36 @@ class UsageV1Tests(unittest.TestCase):
         for used, expected_state in [(97, 'protected'), (85, 'conserve')]:
             with self.subTest(used=used):
                 buckets = [
-                    {'group': 'Claude and GPT models', 'windowMinutes': 10080, 'usedPercent': used, 'resetsAt': 1000 * (now + 700)},
-                    {'group': 'Claude and GPT models', 'windowMinutes': 300, 'usedPercent': 0, 'resetsAt': None},
+                    {
+                        'group': 'Claude and GPT models',
+                        'windowMinutes': 10080,
+                        'usedPercent': used,
+                        'resetsAt': 1000 * (now + 700),
+                    },
+                    {
+                        'group': 'Claude and GPT models',
+                        'windowMinutes': 300,
+                        'usedPercent': 0,
+                        'resetsAt': None,
+                    },
                 ]
-                payload = {'ok': True, 'result': {'rateLimits': {
-                    'antigravity': {'status': 'ok', 'error': None, 'updatedAt': now * 1000, 'buckets': buckets},
-                }}}
+                payload = {
+                    'ok': True,
+                    'result': {
+                        'rateLimits': {
+                            'antigravity': {
+                                'status': 'ok',
+                                'error': None,
+                                'updatedAt': now * 1000,
+                                'buckets': buckets,
+                            },
+                        }
+                    },
+                }
                 usage.refresh(self.state, {}, 'agy', lambda: payload)
-                q = usage.status(self.state, {'agent': 'agy', 'quota_groups': ['Claude and GPT models']}, {})
+                q = usage.status(
+                    self.state, {'agent': 'agy', 'quota_groups': ['Claude and GPT models']}, {}
+                )
                 self.assertEqual(q['state'], expected_state)
                 self.assertEqual(q['remaining_percent'], 100 - used)
                 self.assertFalse(q['complete'])
@@ -107,13 +163,33 @@ class UsageV1Tests(unittest.TestCase):
     def test_q1_unattributed_bucket_blocks_normal_but_preserves_protected(self):
         now = time.time()
         buckets = [
-            {'group': 'Gemini Models', 'windowMinutes': 10080, 'usedPercent': 97, 'resetsAt': 1000 * (now + 700)},
-            {'group': 'Healthy Pool', 'windowMinutes': 300, 'usedPercent': 10, 'resetsAt': 1000 * (now + 700)},
+            {
+                'group': 'Gemini Models',
+                'windowMinutes': 10080,
+                'usedPercent': 97,
+                'resetsAt': 1000 * (now + 700),
+            },
+            {
+                'group': 'Healthy Pool',
+                'windowMinutes': 300,
+                'usedPercent': 10,
+                'resetsAt': 1000 * (now + 700),
+            },
             {'group': '', 'windowMinutes': 300, 'usedPercent': 50, 'resetsAt': 1000 * (now + 700)},
         ]
-        payload = {'ok': True, 'result': {'rateLimits': {
-            'antigravity': {'status': 'ok', 'error': None, 'updatedAt': now * 1000, 'buckets': buckets},
-        }}}
+        payload = {
+            'ok': True,
+            'result': {
+                'rateLimits': {
+                    'antigravity': {
+                        'status': 'ok',
+                        'error': None,
+                        'updatedAt': now * 1000,
+                        'buckets': buckets,
+                    },
+                }
+            },
+        }
         refreshed = usage.refresh(self.state, {}, 'agy', lambda: payload)
         self.assertEqual(refreshed['status'], 'partial')
         self.assertEqual(refreshed['issues'][0]['group'], None)
@@ -132,11 +208,26 @@ class UsageV1Tests(unittest.TestCase):
     def test_q1_missing_group_cannot_claim_spare_but_preserves_confirmed_limit(self):
         now = time.time()
         buckets = [
-            {'group': 'Gemini Models', 'windowMinutes': 300, 'usedPercent': 10, 'resetsAt': 1000 * (now + 700)},
+            {
+                'group': 'Gemini Models',
+                'windowMinutes': 300,
+                'usedPercent': 10,
+                'resetsAt': 1000 * (now + 700),
+            },
         ]
-        payload = {'ok': True, 'result': {'rateLimits': {
-            'antigravity': {'status': 'ok', 'error': None, 'updatedAt': now * 1000, 'buckets': buckets},
-        }}}
+        payload = {
+            'ok': True,
+            'result': {
+                'rateLimits': {
+                    'antigravity': {
+                        'status': 'ok',
+                        'error': None,
+                        'updatedAt': now * 1000,
+                        'buckets': buckets,
+                    },
+                }
+            },
+        }
         usage.refresh(self.state, {}, 'agy', lambda: payload)
         review_profile = {'agent': 'agy', 'quota_groups': ['Gemini Models', 'Gemini 4 Argon']}
         q = usage.status(self.state, review_profile, {})
@@ -154,17 +245,45 @@ class UsageV1Tests(unittest.TestCase):
 
     def test_q1_account_failure_clears_active_and_distinguishes_auth_vs_window_missing(self):
         now = time.time()
-        good = {'ok': True, 'result': {'rateLimits': {
-            'antigravity': {'status': 'ok', 'error': None, 'updatedAt': now * 1000, 'buckets': [
-                {'group': 'Gemini Models', 'windowMinutes': 10080, 'usedPercent': 97, 'resetsAt': 1000 * (now + 700)},
-            ]},
-        }}}
+        good = {
+            'ok': True,
+            'result': {
+                'rateLimits': {
+                    'antigravity': {
+                        'status': 'ok',
+                        'error': None,
+                        'updatedAt': now * 1000,
+                        'buckets': [
+                            {
+                                'group': 'Gemini Models',
+                                'windowMinutes': 10080,
+                                'usedPercent': 97,
+                                'resetsAt': 1000 * (now + 700),
+                            },
+                        ],
+                    },
+                }
+            },
+        }
         usage.refresh(self.state, {}, 'agy', lambda: good)
-        self.assertEqual(usage.status(self.state, {'agent': 'agy', 'quota_groups': ['Gemini Models']}, {})['state'], 'protected')
+        self.assertEqual(
+            usage.status(self.state, {'agent': 'agy', 'quota_groups': ['Gemini Models']}, {})['state'],
+            'protected',
+        )
 
-        auth_fail = {'ok': True, 'result': {'rateLimits': {
-            'antigravity': {'status': 'unauthenticated', 'error': 'login required for user@example.com', 'updatedAt': now * 1000, 'buckets': []},
-        }}}
+        auth_fail = {
+            'ok': True,
+            'result': {
+                'rateLimits': {
+                    'antigravity': {
+                        'status': 'unauthenticated',
+                        'error': 'login required for user@example.com',
+                        'updatedAt': now * 1000,
+                        'buckets': [],
+                    },
+                }
+            },
+        }
         res = usage.refresh(self.state, {}, 'agy', lambda: auth_fail)
         self.assertEqual(res['status'], 'unknown')
         self.assertEqual(res['reason_code'], 'auth_required')
@@ -182,15 +301,23 @@ class UsageV1Tests(unittest.TestCase):
         ms = lambda t: t * 1000
 
         # Claude: valid weekly (protected) + null resetsAt on session; separate fableWeekly error
-        claude_payload = {'ok': True, 'result': {'claude': {'activeAccountId': 'acct-1'}, 'rateLimits': {
-            'claudeTarget': {'runtime': 'host'},
-            'claude': {
-                'status': 'ok', 'error': None, 'updatedAt': ms(now - 10),
-                'session': {'usedPercent': 10, 'windowMinutes': 300, 'resetsAt': None},
-                'weekly': {'usedPercent': 96, 'windowMinutes': 10080, 'resetsAt': ms(now + 3600)},
-                'fableWeekly': {'usedPercent': 5, 'windowMinutes': 10080, 'resetsAt': None},
+        claude_payload = {
+            'ok': True,
+            'result': {
+                'claude': {'activeAccountId': 'acct-1'},
+                'rateLimits': {
+                    'claudeTarget': {'runtime': 'host'},
+                    'claude': {
+                        'status': 'ok',
+                        'error': None,
+                        'updatedAt': ms(now - 10),
+                        'session': {'usedPercent': 10, 'windowMinutes': 300, 'resetsAt': None},
+                        'weekly': {'usedPercent': 96, 'windowMinutes': 10080, 'resetsAt': ms(now + 3600)},
+                        'fableWeekly': {'usedPercent': 5, 'windowMinutes': 10080, 'resetsAt': None},
+                    },
+                },
             },
-        }}}
+        }
         cres = usage.refresh(self.state, {}, 'claude', lambda: claude_payload)
         self.assertEqual(cres['status'], 'partial')
         self.assertEqual(len(cres['windows']), 1)
@@ -200,34 +327,49 @@ class UsageV1Tests(unittest.TestCase):
         cq = usage.status(self.state, {'agent': 'claude', 'quota_groups': ['claude']}, {})
         self.assertEqual(cq['state'], 'protected')
         self.assertFalse(cq['complete'])
-        self.assertEqual(cq['account'], 'orca:'+usage._safe_account_suffix('acct-1')+':host')
+        self.assertEqual(cq['account'], 'orca:' + usage._safe_account_suffix('acct-1') + ':host')
 
         # Account switch to acct-2 with clean windows clears acct-1 issues from active view.
-        claude_payload2 = {'ok': True, 'result': {'claude': {'activeAccountId': 'acct-2'}, 'rateLimits': {
-            'claudeTarget': {'runtime': 'host'},
-            'claude': {
-                'status': 'ok', 'error': None, 'updatedAt': ms(now - 5),
-                'session': {'usedPercent': 10, 'windowMinutes': 300, 'resetsAt': ms(now + 3600)},
-                'weekly': {'usedPercent': 20, 'windowMinutes': 10080, 'resetsAt': ms(now + 86400)},
-                'fableWeekly': None,
+        claude_payload2 = {
+            'ok': True,
+            'result': {
+                'claude': {'activeAccountId': 'acct-2'},
+                'rateLimits': {
+                    'claudeTarget': {'runtime': 'host'},
+                    'claude': {
+                        'status': 'ok',
+                        'error': None,
+                        'updatedAt': ms(now - 5),
+                        'session': {'usedPercent': 10, 'windowMinutes': 300, 'resetsAt': ms(now + 3600)},
+                        'weekly': {'usedPercent': 20, 'windowMinutes': 10080, 'resetsAt': ms(now + 86400)},
+                        'fableWeekly': None,
+                    },
+                },
             },
-        }}}
+        }
         cres2 = usage.refresh(self.state, {}, 'claude', lambda: claude_payload2)
         self.assertEqual(cres2['status'], 'updated')
         cq2 = usage.status(self.state, {'agent': 'claude', 'quota_groups': ['claude']}, {})
         self.assertEqual(cq2['state'], 'normal')
         self.assertTrue(cq2['complete'])
-        self.assertEqual(cq2['account'], 'orca:'+usage._safe_account_suffix('acct-2')+':host')
+        self.assertEqual(cq2['account'], 'orca:' + usage._safe_account_suffix('acct-2') + ':host')
 
         # Grok: healthy weekly + malformed session -> not normal (unknown), never leaks email
-        grok_payload = {'ok': True, 'result': {'rateLimits': {
-            'grok': {
-                'status': 'ok', 'error': None, 'updatedAt': ms(now - 10),
-                'session': {'usedPercent': 10, 'windowMinutes': 300, 'resetsAt': None},
-                'weekly': {'usedPercent': 25, 'windowMinutes': 10080, 'resetsAt': ms(now + 86400)},
-                'usageMetadata': {'authProvenance': 'secret@example.com'},
+        grok_payload = {
+            'ok': True,
+            'result': {
+                'rateLimits': {
+                    'grok': {
+                        'status': 'ok',
+                        'error': None,
+                        'updatedAt': ms(now - 10),
+                        'session': {'usedPercent': 10, 'windowMinutes': 300, 'resetsAt': None},
+                        'weekly': {'usedPercent': 25, 'windowMinutes': 10080, 'resetsAt': ms(now + 86400)},
+                        'usageMetadata': {'authProvenance': 'secret@example.com'},
+                    },
+                }
             },
-        }}}
+        }
         gres = usage.refresh(self.state, {}, 'grok', lambda: grok_payload)
         self.assertEqual(gres['status'], 'partial')
         self.assertEqual(gres['issues'][0]['window'], 'session')
@@ -244,10 +386,14 @@ class UsageV1Tests(unittest.TestCase):
         self.assertFalse(gq2['complete'])
 
         # Codex: protected primary + null secondary reset -> protected preserved; healthy primary + bad secondary -> unknown
-        codex_resp = {'rateLimitsByLimitId': {'codex': {
-            'primary': {'usedPercent': 96, 'windowDurationMins': 300, 'resetsAt': now + 3600},
-            'secondary': {'usedPercent': 10, 'windowDurationMins': 10080, 'resetsAt': None},
-        }}}
+        codex_resp = {
+            'rateLimitsByLimitId': {
+                'codex': {
+                    'primary': {'usedPercent': 96, 'windowDurationMins': 300, 'resetsAt': now + 3600},
+                    'secondary': {'usedPercent': 10, 'windowDurationMins': 10080, 'resetsAt': None},
+                }
+            }
+        }
         with patch.object(usage, 'codex_read', return_value=('hash-codex-a', codex_resp)):
             xres = usage.refresh(self.state, {}, 'codex')
         self.assertEqual(xres['status'], 'partial')
@@ -279,15 +425,30 @@ class UsageV1Tests(unittest.TestCase):
             {'group': 'PoolC', 'windowMinutes': -5, 'usedPercent': 10, 'resetsAt': 1000 * (now + 700)},
             {'group': 'PoolD', 'windowMinutes': 300, 'usedPercent': 10, 'resetsAt': 1000 * (now + 700)},
         ]
-        payload = {'ok': True, 'result': {'rateLimits': {
-            'antigravity': {'status': 'ok', 'error': None, 'updatedAt': now * 1000, 'buckets': buckets},
-        }}}
+        payload = {
+            'ok': True,
+            'result': {
+                'rateLimits': {
+                    'antigravity': {
+                        'status': 'ok',
+                        'error': None,
+                        'updatedAt': now * 1000,
+                        'buckets': buckets,
+                    },
+                }
+            },
+        }
         res = usage.refresh(self.state, {}, 'agy', lambda: payload)
         self.assertEqual(res['status'], 'partial')
         self.assertEqual([w['group'] for w in res['windows']], ['PoolD'])
-        self.assertEqual({(i['group'], i['field']) for i in res['issues']}, {
-            ('PoolA', 'usedPercent'), ('PoolB', 'resetsAt'), ('PoolC', 'windowMinutes'),
-        })
+        self.assertEqual(
+            {(i['group'], i['field']) for i in res['issues']},
+            {
+                ('PoolA', 'usedPercent'),
+                ('PoolB', 'resetsAt'),
+                ('PoolC', 'windowMinutes'),
+            },
+        )
 
     # --- Q2: atomic_json, locked(state), lock-free external reads, 12-way parallel updates ---
 
@@ -375,29 +536,54 @@ class UsageV1Tests(unittest.TestCase):
     def test_q1_manual_observe_resolution_and_window_errors_only_and_codex_codes(self):
         now = time.time()
         # Only one window, and it has resetsAt=None -> window_errors_only
-        only_bad = {'ok': True, 'result': {'rateLimits': {
-            'antigravity': {'status': 'ok', 'error': None, 'updatedAt': now * 1000, 'buckets': [
-                {'group': 'Claude and GPT models', 'windowMinutes': 300, 'usedPercent': 0, 'resetsAt': None},
-            ]},
-        }}}
+        only_bad = {
+            'ok': True,
+            'result': {
+                'rateLimits': {
+                    'antigravity': {
+                        'status': 'ok',
+                        'error': None,
+                        'updatedAt': now * 1000,
+                        'buckets': [
+                            {
+                                'group': 'Claude and GPT models',
+                                'windowMinutes': 300,
+                                'usedPercent': 0,
+                                'resetsAt': None,
+                            },
+                        ],
+                    },
+                }
+            },
+        }
         res = usage.refresh(self.state, {}, 'agy', lambda: only_bad)
         self.assertEqual(res['status'], 'unknown')
         self.assertEqual(res['reason_code'], 'window_errors_only')
         self.assertEqual(res['account'], 'orca:antigravity')
-        q = usage.status(self.state, {'agent': 'agy', 'quota_groups': ['Claude and GPT models']}, {}, now=now + 1)
+        q = usage.status(
+            self.state, {'agent': 'agy', 'quota_groups': ['Claude and GPT models']}, {}, now=now + 1
+        )
         self.assertEqual(q['state'], 'unknown')
         self.assertEqual(q['reason_code'], 'incomplete_windows')
         self.assertEqual(len(q['issues']), 1)
 
         # Older manual observation does NOT resolve a newer window issue.
-        usage.observe(self.state, 'agy', 'orca:antigravity', 'Claude and GPT models', 80, 300, now + 3600, now=now - 5)
-        q_old = usage.status(self.state, {'agent': 'agy', 'quota_groups': ['Claude and GPT models']}, {}, now=now + 1)
+        usage.observe(
+            self.state, 'agy', 'orca:antigravity', 'Claude and GPT models', 80, 300, now + 3600, now=now - 5
+        )
+        q_old = usage.status(
+            self.state, {'agent': 'agy', 'quota_groups': ['Claude and GPT models']}, {}, now=now + 1
+        )
         self.assertEqual(q_old['state'], 'unknown')
         self.assertFalse(q_old['complete'])
 
         # Newer manual observation for the exact (group, window_minutes) resolves that window issue.
-        usage.observe(self.state, 'agy', 'orca:antigravity', 'Claude and GPT models', 80, 300, now + 3600, now=now + 2)
-        q_new = usage.status(self.state, {'agent': 'agy', 'quota_groups': ['Claude and GPT models']}, {}, now=now + 3)
+        usage.observe(
+            self.state, 'agy', 'orca:antigravity', 'Claude and GPT models', 80, 300, now + 3600, now=now + 2
+        )
+        q_new = usage.status(
+            self.state, {'agent': 'agy', 'quota_groups': ['Claude and GPT models']}, {}, now=now + 3
+        )
         self.assertEqual(q_new['state'], 'normal')
         self.assertTrue(q_new['complete'])
         self.assertEqual(q_new['issues'], [])
@@ -436,9 +622,13 @@ class UsageV1Tests(unittest.TestCase):
             t.start()
             self.assertTrue(concurrent_done.wait(2.0), 'codex_read held the state lock!')
             t.join(2.0)
-            return 'hash-codex', {'rateLimitsByLimitId': {'codex': {
-                'primary': {'usedPercent': 25, 'windowDurationMins': 300, 'resetsAt': now + 3600},
-            }}}
+            return 'hash-codex', {
+                'rateLimitsByLimitId': {
+                    'codex': {
+                        'primary': {'usedPercent': 25, 'windowDurationMins': 300, 'resetsAt': now + 3600},
+                    }
+                }
+            }
 
         with patch.object(usage, 'codex_read', side_effect=slow_codex_read):
             res = usage.refresh(self.state, {}, 'codex')
@@ -467,11 +657,26 @@ class UsageV1Tests(unittest.TestCase):
             t.start()
             self.assertTrue(concurrent_done.wait(2.0), 'external lookup held the state lock!')
             t.join(2.0)
-            return {'ok': True, 'result': {'rateLimits': {
-                'antigravity': {'status': 'ok', 'error': None, 'updatedAt': now * 1000, 'buckets': [
-                    {'group': 'Gemini Models', 'windowMinutes': 300, 'usedPercent': 20, 'resetsAt': 1000 * (now + 3600)},
-                ]},
-            }}}
+            return {
+                'ok': True,
+                'result': {
+                    'rateLimits': {
+                        'antigravity': {
+                            'status': 'ok',
+                            'error': None,
+                            'updatedAt': now * 1000,
+                            'buckets': [
+                                {
+                                    'group': 'Gemini Models',
+                                    'windowMinutes': 300,
+                                    'usedPercent': 20,
+                                    'resetsAt': 1000 * (now + 3600),
+                                },
+                            ],
+                        },
+                    }
+                },
+            }
 
         res = usage.refresh(self.state, {}, 'agy', slow_orca_reader)
         self.assertEqual(errors, [])
@@ -495,15 +700,32 @@ class UsageV1Tests(unittest.TestCase):
             home = self.state / f'parallel-{run}'
             cmds = [
                 [
-                    sys.executable, '-B', str(REPO_ROOT / 'kit.py'),
-                    'usage', 'set', '--agent', 'omp', '--account', 'parallel-test',
-                    '--group', f'group-{i}', '--remaining', '70',
-                    '--window-minutes', '300', '--resets-at', reset_at,
-                    '--home', str(home),
+                    sys.executable,
+                    '-B',
+                    str(REPO_ROOT / 'kit.py'),
+                    'usage',
+                    'set',
+                    '--agent',
+                    'omp',
+                    '--account',
+                    'parallel-test',
+                    '--group',
+                    f'group-{i}',
+                    '--remaining',
+                    '70',
+                    '--window-minutes',
+                    '300',
+                    '--resets-at',
+                    reset_at,
+                    '--home',
+                    str(home),
                 ]
                 for i in range(12)
             ]
-            procs = [subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for cmd in cmds]
+            procs = [
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                for cmd in cmds
+            ]
             failures = []
             for p in procs:
                 _, err = p.communicate(timeout=30)
@@ -521,41 +743,68 @@ class UsageV1Tests(unittest.TestCase):
         usage.observe(self.state, 'opencode', 'oc', 'base', 4, 300, now + 1000)
         usage.observe(self.state, 'codex', 'cx', 'codex', 80, 300, now + 1000)
         base = {
-            'agent': 'opencode', 'model': 'example/base',
-            'effort': 'default', 'effort_mode': 'none', 'quota_groups': ['base'],
-            'profile': 'oc', 'status': 'ready', 'explicit': False, 'upgrades': 0,
+            'agent': 'opencode',
+            'model': 'example/base',
+            'effort': 'default',
+            'effort_mode': 'none',
+            'quota_groups': ['base'],
+            'profile': 'oc',
+            'status': 'ready',
+            'explicit': False,
+            'upgrades': 0,
             'reason': 'implementation/normal',
             'launch_args': ['--agent', 'opencode', '--model', 'example/base'],
         }
-        for effort_mode, effort in [('flag', 'xhigh'), ('flag', 'max'), ('flag', 'ultra'), ('embedded', 'xhigh')]:
+        for effort_mode, effort in [
+            ('flag', 'xhigh'),
+            ('flag', 'max'),
+            ('flag', 'ultra'),
+            ('embedded', 'xhigh'),
+        ]:
             with self.subTest(effort_mode=effort_mode, effort=effort):
                 alt = {
-                    'agent': 'codex', 'model': 'example/alt',
-                    'effort': effort, 'effort_mode': effort_mode, 'quota_groups': ['codex'],
-                    'profile': 'strong', 'status': 'ready', 'explicit': False, 'upgrades': 0,
+                    'agent': 'codex',
+                    'model': 'example/alt',
+                    'effort': effort,
+                    'effort_mode': effort_mode,
+                    'quota_groups': ['codex'],
+                    'profile': 'strong',
+                    'status': 'ready',
+                    'explicit': False,
+                    'upgrades': 0,
                     'reason': 'implementation/normal',
                     'launch_args': ['--agent', 'codex', '--model', 'example/alt', '--effort', effort],
                 }
                 result = usage.select(
                     base,
                     {'usage': {'alternatives': {'implementation': ['strong']}}},
-                    self.state, 'implementation', lambda _: alt,
+                    self.state,
+                    'implementation',
+                    lambda _: alt,
                 )
                 self.assertEqual(result['status'], 'blocked')
                 self.assertEqual(result['launch_args'], [])
 
         # Confirm high (within ceiling) is still allowed from effort_mode='none' base.
         ok_alt = {
-            'agent': 'codex', 'model': 'example/alt',
-            'effort': 'high', 'effort_mode': 'flag', 'quota_groups': ['codex'],
-            'profile': 'strong-high', 'status': 'ready', 'explicit': False, 'upgrades': 0,
+            'agent': 'codex',
+            'model': 'example/alt',
+            'effort': 'high',
+            'effort_mode': 'flag',
+            'quota_groups': ['codex'],
+            'profile': 'strong-high',
+            'status': 'ready',
+            'explicit': False,
+            'upgrades': 0,
             'reason': 'implementation/normal',
             'launch_args': ['--agent', 'codex', '--model', 'example/alt', '--effort', 'high'],
         }
         chosen = usage.select(
             base,
             {'usage': {'alternatives': {'implementation': ['strong-high']}}},
-            self.state, 'implementation', lambda _: ok_alt,
+            self.state,
+            'implementation',
+            lambda _: ok_alt,
         )
         self.assertEqual(chosen['status'], 'ready')
         self.assertEqual(chosen['profile'], 'strong-high')
@@ -564,9 +813,16 @@ class UsageV1Tests(unittest.TestCase):
         now = time.time()
         usage.observe(self.state, 'codex', 'cx', 'codex', 3, 300, now + 1000)
         base = {
-            'agent': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high', 'effort_mode': 'flag',
-            'quota_groups': ['codex'], 'profile': 'deep', 'status': 'ready',
-            'explicit': False, 'upgrades': 0, 'reason': 'design/normal',
+            'agent': 'codex',
+            'model': 'gpt-6.1-sol',
+            'effort': 'high',
+            'effort_mode': 'flag',
+            'quota_groups': ['codex'],
+            'profile': 'deep',
+            'status': 'ready',
+            'explicit': False,
+            'upgrades': 0,
+            'reason': 'design/normal',
             'launch_args': ['--agent', 'codex', '--model', 'gpt-6.1-sol', '--effort', 'high'],
         }
         blocked = usage.select(base, {}, self.state, 'design', lambda _: base)
@@ -579,6 +835,7 @@ class UsageV1Tests(unittest.TestCase):
 
     def test_usage_has_one_runtime_implementation(self):
         import kit
+
         self.assertIs(usage, kit.usage)
         self.assertEqual(Path(usage.__file__).resolve(), REPO_ROOT / "skills/orca-team/scripts/usage.py")
 

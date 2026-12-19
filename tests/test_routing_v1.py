@@ -44,8 +44,11 @@ class RoutingV1Tests(unittest.TestCase):
 
     def test_r1_named_and_explicit_tuple_share_omp_quota(self):
         profile = {
-            'agent': 'omp', 'model': 'example/test', 'effort': 'high',
-            'effort_mode': 'flag', 'quota_groups': ['pool'],
+            'agent': 'omp',
+            'model': 'example/test',
+            'effort': 'high',
+            'effort_mode': 'flag',
+            'quota_groups': ['pool'],
         }
         config = {'profiles': {'omp-lab': profile}}
         self.add_profile_evidence(profile)
@@ -129,19 +132,33 @@ class RoutingV1Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             kit.routing_config({'profiles': {'p': dict(base, upgrade='missing')}})
         with self.assertRaises(ValueError):
-            kit.routing_config({'profiles': {
-                'a': dict(base, upgrade='b'), 'b': dict(base, model='n', upgrade='a'),
-            }})
+            kit.routing_config(
+                {
+                    'profiles': {
+                        'a': dict(base, upgrade='b'),
+                        'b': dict(base, model='n', upgrade='a'),
+                    }
+                }
+            )
         kit.validate_profile('standalone', dict(profiles['light']))
         with self.assertRaises(ValueError):
-            kit.validate_profile('bad', {'agent': 'codex', 'model': 'm', 'effort': 'high', 'effort_mode': 'flag', 'extra': 1})
+            kit.validate_profile(
+                'bad', {'agent': 'codex', 'model': 'm', 'effort': 'high', 'effort_mode': 'flag', 'extra': 1}
+            )
 
     def test_prior_missing_or_empty_is_blocked(self):
         self.assertEqual(self.route({}, 'implementation', prior={})['status'], 'blocked')
-        self.assertEqual(self.route({}, 'implementation', prior={'profile': 'standard'})['status'], 'blocked')
         self.assertEqual(
-            self.route({}, 'implementation', prior={'profile': 'missing', 'upgrades': 0},
-                       failure='quality', settled=True)['status'],
+            self.route({}, 'implementation', prior={'profile': 'standard'})['status'], 'blocked'
+        )
+        self.assertEqual(
+            self.route(
+                {},
+                'implementation',
+                prior={'profile': 'missing', 'upgrades': 0},
+                failure='quality',
+                settled=True,
+            )['status'],
             'blocked',
         )
         self.assertEqual(self.route({}, 'implementation', prior=None)['status'], 'ready')
@@ -155,12 +172,18 @@ class RoutingV1Tests(unittest.TestCase):
 
     def test_legacy_automatic_alternative_respects_high_ceiling(self):
         none = {
-            'agent': 'opencode', 'model': 'example/base', 'effort': 'default',
-            'effort_mode': 'none', 'quota_groups': ['base'],
+            'agent': 'opencode',
+            'model': 'example/base',
+            'effort': 'default',
+            'effort_mode': 'none',
+            'quota_groups': ['base'],
         }
         strong = {
-            'agent': 'codex', 'model': 'example/alternative', 'effort': 'xhigh',
-            'effort_mode': 'flag', 'quota_groups': ['codex'],
+            'agent': 'codex',
+            'model': 'example/alternative',
+            'effort': 'xhigh',
+            'effort_mode': 'flag',
+            'quota_groups': ['codex'],
         }
         config = {
             'profiles': {'oc': none, 'strong': strong},
@@ -169,7 +192,9 @@ class RoutingV1Tests(unittest.TestCase):
             'usage': {'alternatives': {'implementation': ['strong']}},
         }
         for profile in (none, strong):
-            self.evidence[kit.profile_key(profile)] = dict(self.evidence[kit.profile_key(self.profiles['deep'])])
+            self.evidence[kit.profile_key(profile)] = dict(
+                self.evidence[kit.profile_key(self.profiles['deep'])]
+            )
         self.save()
         kit.usage.observe(self.state, 'opencode', 'fixture', 'base', 4, 300, time.time() + 600)
         kit.usage.observe(self.state, 'codex', 'fixture', 'codex', 80, 300, time.time() + 600)
@@ -184,7 +209,10 @@ class RoutingV1Tests(unittest.TestCase):
         chosen = kit.select_candidate(disabled, self.state, 'design', 'claude-fable', 'simulation')
         self.assertEqual(chosen['status'], 'blocked')
         self.assertEqual(chosen['launch_args'], [])
-        rows = {row['profile']: row for row in kit.route_candidates(disabled, self.state, 'design')['candidates']}
+        rows = {
+            row['profile']: row
+            for row in kit.route_candidates(disabled, self.state, 'design')['candidates']
+        }
         self.assertEqual(rows['claude-fable']['status'], 'blocked')
         route_config = {'routes': {'design': 'claude-fable'}, 'usage': {'enabled': False}}
         self.assertEqual(self.route(route_config, 'design')['status'], 'blocked')
