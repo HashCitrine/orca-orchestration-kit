@@ -1,4 +1,5 @@
 import copy
+import http.client
 import importlib.util
 import io
 import json
@@ -107,7 +108,8 @@ class DecisionTests(unittest.TestCase):
         errors = [(urllib.error.HTTPError(decision.OPENAI_ENDPOINT, code, 'private', {}, None), category)
                   for code, category in [(401, 'authentication_failed'), (403, 'access_denied'),
                                          (429, 'rate_limited'), (503, 'server_error'), (302, 'api_error')]]
-        errors += [(TimeoutError('private'), 'timeout'), (urllib.error.URLError('private'), 'connection_failed')]
+        errors += [(TimeoutError('private'), 'timeout'), (urllib.error.URLError('private'), 'connection_failed'),
+                   (http.client.IncompleteRead(b'private'), 'connection_failed')]
         with patch.dict(os.environ, {'OPENAI_API_KEY': 'private-key'}):
             for error, category in errors:
                 with self.subTest(category=category), patch.object(decision.urllib.request, 'build_opener') as opener:

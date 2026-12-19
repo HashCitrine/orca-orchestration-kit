@@ -200,7 +200,7 @@ class UsageV1Tests(unittest.TestCase):
         cq = usage.status(self.state, {'agent': 'claude', 'quota_groups': ['claude']}, {})
         self.assertEqual(cq['state'], 'protected')
         self.assertFalse(cq['complete'])
-        self.assertEqual(cq['account'], 'orca:acct-1:host')
+        self.assertEqual(cq['account'], 'orca:'+usage._safe_account_suffix('acct-1')+':host')
 
         # Account switch to acct-2 with clean windows clears acct-1 issues from active view.
         claude_payload2 = {'ok': True, 'result': {'claude': {'activeAccountId': 'acct-2'}, 'rateLimits': {
@@ -217,7 +217,7 @@ class UsageV1Tests(unittest.TestCase):
         cq2 = usage.status(self.state, {'agent': 'claude', 'quota_groups': ['claude']}, {})
         self.assertEqual(cq2['state'], 'normal')
         self.assertTrue(cq2['complete'])
-        self.assertEqual(cq2['account'], 'orca:acct-2:host')
+        self.assertEqual(cq2['account'], 'orca:'+usage._safe_account_suffix('acct-2')+':host')
 
         # Grok: healthy weekly + malformed session -> not normal (unknown), never leaks email
         grok_payload = {'ok': True, 'result': {'rateLimits': {

@@ -2,6 +2,7 @@
 """Optional Jev/OpenAI decision support; never logs credentials or request bodies."""
 
 import argparse
+import http.client
 import copy
 import json
 import math
@@ -170,7 +171,7 @@ def openai_evaluate(payload):
         raise DecisionError(category + ': HTTP ' + str(error.code)) from None
     except (socket.timeout, TimeoutError):
         raise DecisionError('timeout: 30-second limit') from None
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
         raise DecisionError('connection_failed') from None
     except (ValueError, UnicodeError):
         raise DecisionError('invalid_response: invalid JSON') from None

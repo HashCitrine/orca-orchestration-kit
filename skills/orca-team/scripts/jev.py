@@ -2,6 +2,7 @@
 """Small Jev client for the official TypeSafe API; credentials and request bodies are never logged."""
 
 import argparse
+import http.client
 import getpass
 import json
 import os
@@ -124,7 +125,7 @@ def evaluate(payload):
         raise JevError(f"{category}: HTTP {error.code}; no automatic retry") from None
     except (socket.timeout, TimeoutError):
         raise JevError("timeout: 30-second limit; no automatic retry") from None
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
         raise JevError("connection_failed: check connectivity; no automatic retry") from None
     except (ValueError, UnicodeError):
         raise JevError("invalid_data: request or response could not be encoded or decoded") from None

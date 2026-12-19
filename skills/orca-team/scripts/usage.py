@@ -192,6 +192,13 @@ def locked(state, name='.state.lock', timeout=30.0):
         tlock.release()
 
 
+def _valid_record(row):
+    return (isinstance(row,dict) and all(isinstance(row.get(k),str) and row[k]
+            for k in ("agent","account","group","source")) and
+            all(_is_number(row.get(k)) for k in ("window_minutes","resets_at","observed_at","remaining_percent"))
+            and row["window_minutes"]>0 and 0 <= row["remaining_percent"] <= 100)
+
+
 def load(state):
     p = Path(state) / 'usage.json'
     if not p.exists():
@@ -202,8 +209,8 @@ def load(state):
     return {
         **data,
         'active': dict(data.get('active', {})) if isinstance(data.get('active', {}), dict) else {},
-        'records': list(data.get('records', [])) if isinstance(data.get('records', []), list) else [],
-        'issues': list(data.get('issues', [])) if isinstance(data.get('issues', []), list) else [],
+        'records': [r for r in data.get('records',[]) if _valid_record(r)] if isinstance(data.get('records',[]),list) else [],
+        'issues': [i for i in data.get('issues',[]) if isinstance(i,dict)] if isinstance(data.get('issues',[]),list) else [],
         'account_errors': dict(data.get('account_errors', {})) if isinstance(data.get('account_errors', {}), dict) else {},
     }
 
@@ -315,7 +322,7 @@ def status(state, profile, config, now=None):
             and r['resets_at'] > now
         ]
         if eligible:
-            windows.append(max(eligible, key=lambda r: (r['source'] in AUTOMATIC, r['observed_at'])))
+            windows.append(min(eligible, key=lambda r: (r['remaining_percent'], -r['observed_at'])))
     covered = {r['group'] for r in windows}
     missing_groups = [g for g in groups if g not in covered]
 
@@ -436,10 +443,14 @@ def codex_read(executable):
                 raise ValueError('Codex usage request timed out') from None
             if v is None:
                 raise ValueError('Codex usage connection closed')
+            if not isinstance(v, dict):
+                raise ValueError('Invalid Codex usage response')
             if v.get('id') == i:
                 if 'error' in v:
                     raise ValueError('Codex usage request unsupported or unauthorized')
-                return v.get('result', {})
+                if not isinstance(v.get('result'),dict):
+                    raise ValueError('Invalid Codex usage result')
+                return v['result']
             if time.monotonic() > deadline:
                 raise ValueError('Codex usage request timed out')
 
@@ -492,9 +503,7 @@ def _safe_account_suffix(raw_id):
     if not isinstance(raw_id, str) or not raw_id.strip():
         return None
     cleaned = raw_id.strip()
-    if '@' in cleaned:
-        return hashlib.sha256(cleaned.encode('utf-8')).hexdigest()[:16]
-    return cleaned
+    return hashlib.sha256(cleaned.encode('utf-8')).hexdigest()[:16]
 
 
 def _make_issue(agent, account, group, window_minutes, window_name, field, code, reason, observed_at, source):
@@ -643,6 +652,8 @@ def orca_parse(payload, agent):
         active = _safe_account_suffix(claude_info.get('activeAccountId')) or 'system'
         target = limits.get('claudeTarget') if isinstance(limits.get('claudeTarget'), dict) else {}
         runtime = target.get('runtime') or 'host'
+        if runtime not in ('host','wsl','local'):
+            runtime = _safe_account_suffix(runtime) or 'unknown'
         account = 'orca:' + str(active) + ':' + str(runtime)
         slots = [
             ('claude', 'session', entry.get('session')),
@@ -718,9 +729,21 @@ def codex_parse(account, response, now=None):
     return records, issues
 
 
-def _commit_refresh(state, agent, account, records, issues):
+def _begin_refresh(state, agent):
+    # Reserve ordering before IPC so a slow response can't replace a newer account.
+    with locked(state):
+        data = load(state)
+        counters = data.setdefault("refresh_generations", {})
+        counters[agent] = counters.get(agent,0) + 1
+        save(state,data)
+        return counters[agent]
+
+
+def _commit_refresh(state, agent, account, records, issues, generation):
     with locked(state):
         d = load(state)
+        if d.get('refresh_generations',{}).get(agent)!=generation:
+            return False
         d['active'][agent] = account
         d['account_errors'].pop(agent, None)
         d['records'] = [
@@ -732,11 +755,14 @@ def _commit_refresh(state, agent, account, records, issues):
             if not (i.get('agent') == agent and i.get('source') in AUTOMATIC)
         ] + issues
         save(state, d)
+        return True
 
 
-def _commit_account_error(state, agent, code, reason):
+def _commit_account_error(state, agent, code, reason, generation):
     with locked(state):
         d = load(state)
+        if d.get('refresh_generations',{}).get(agent)!=generation:
+            return False
         d['active'].pop(agent, None)
         d['issues'] = [
             i for i in d['issues']
@@ -749,6 +775,7 @@ def _commit_account_error(state, agent, code, reason):
             'observed_at': time.time(),
         }
         save(state, d)
+        return True
 
 
 def refresh(state, config, agent='codex', orca_reader=None):
@@ -770,6 +797,9 @@ def refresh(state, config, agent='codex', orca_reader=None):
             'windows': [],
             'issues': [],
         }
+    generation = _begin_refresh(state,agent)
+    superseded = {"status":"unknown","agent":agent,"windows":[],"complete":False,
+                  "reason_code":"superseded","reason":"a newer refresh has started"}
     try:
         # Run external CLI / IPC reads and parsing outside the state lock.
         if agent != 'codex':
@@ -787,7 +817,8 @@ def refresh(state, config, agent='codex', orca_reader=None):
             records, issues = codex_parse(account, response)
             source = 'automatic'
 
-        _commit_refresh(state, agent, account, records, issues)
+        if not _commit_refresh(state, agent, account, records, issues,generation):
+            return superseded
 
         if records and not issues:
             return {
@@ -837,7 +868,8 @@ def refresh(state, config, agent='codex', orca_reader=None):
         }
     except _AccountError as exc:
         # Identity may have changed; never reuse an old account after refresh failure.
-        _commit_account_error(state, agent, exc.code, exc.reason)
+        if not _commit_account_error(state, agent, exc.code, exc.reason,generation):
+            return superseded
         return {
             'status': 'unknown',
             'agent': agent,
@@ -850,7 +882,8 @@ def refresh(state, config, agent='codex', orca_reader=None):
         }
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
         reason = 'refresh failed; previous account observations not used'
-        _commit_account_error(state, agent, 'refresh_failed', reason)
+        if not _commit_account_error(state, agent, 'refresh_failed', reason,generation):
+            return superseded
         return {
             'status': 'unknown',
             'agent': agent,
