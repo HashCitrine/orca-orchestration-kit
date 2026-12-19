@@ -19,6 +19,11 @@ OPENAI_ENDPOINT = 'https://api.openai.com/v1/decisions'
 OPENAI_MODEL = 'gpt-6-luna'
 
 
+# Automatic mode permits exactly one transfer on an availability failure.
+# A refusal, malformed response, authentication issue or unknown error ends the request.
+TRANSIENT_ERRORS = frozenset({'connection_failed', 'timeout', 'rate_limited', 'server_error'})
+
+
 class DecisionError(Exception):
     pass
 
@@ -161,7 +166,7 @@ def openai_evaluate(payload):
         with urllib.request.build_opener(jev.NoRedirect()).open(request, timeout=30) as response:
             result = json.load(response)
     except urllib.error.HTTPError as error:
-        category = {401: 'authentication_failed', 403: 'access_denied', 429: 'rate_limited'}.get(error.code, 'api_error')
+        category = jev.http_error_category(error.code)
         raise DecisionError(category + ': HTTP ' + str(error.code)) from None
     except (socket.timeout, TimeoutError):
         raise DecisionError('timeout: 30-second limit') from None
@@ -207,6 +212,8 @@ def evaluate(payload, provider='auto', announce=None):
             # Only the category is retained; provider errors and response bodies can contain secrets.
             attempts.append({'provider': candidate, 'status': 'failed',
                              'reason': str(error).split(':', 1)[0]})
+            if attempts[-1]['reason'] not in TRANSIENT_ERRORS:
+                break
     return {'status': 'coordinator_required', 'provider': 'none',
             'reason': 'decision providers failed; no automatic retry', 'attempts': attempts}
 
