@@ -32,6 +32,7 @@ manifest {abs_path: sha256} is still read; ownership is derived from the destina
 import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 from pathlib import Path
@@ -202,6 +203,8 @@ def _load(state):
     path = Path(state)/MANIFEST
     if not os.path.lexists(path):
         return None, {}
+    if not _is_plain_file(path):
+        raise _bad(path,'manifest must be a regular file')
     raw_bytes = path.read_bytes()
     try:
         raw = json.loads(raw_bytes.decode('utf-8'))
@@ -229,7 +232,8 @@ def _load(state):
                 if not isinstance(nxt, dict) or (nxt.get('sha256') is not None and not _is_digest(nxt.get('sha256'))):
                     raise _bad(path, 'bad journal for '+key)
                 tmp = nxt.get('tmp')
-                if tmp is not None and (not isinstance(tmp, str) or os.path.basename(tmp) != tmp or tmp in ('', '.', '..')):
+                pattern = r'\.' + re.escape(Path(key).name) + r'\.orca-[0-9a-f]{12}\.tmp'
+                if tmp is not None and (not isinstance(tmp,str) or not re.fullmatch(pattern,tmp)):
                     raise _bad(path, 'bad journal temp name for '+key)
                 nxt = {'sha': nxt.get('sha256'), 'agents': _agent_list(nxt.get('agents', []), path), 'tmp': tmp}
             elif sha is None:
@@ -240,6 +244,10 @@ def _load(state):
             if not os.path.isabs(key) or not _is_digest(sha):
                 raise _bad(path, 'unrecognised entry '+str(key))
             entries[key] = {'sha': sha, 'agents': set(), 'next': None, 'v0': True}
+    for key in entries:
+        candidate = Path(key)
+        if not candidate.is_absolute() or ".." in candidate.parts or NAME not in candidate.parent.parts:
+            raise _bad(path, "expected an absolute orca-team file path")
     return raw_bytes, entries
 
 
@@ -278,7 +286,7 @@ def _reconcile(entries):
             settled[key] = entry
             continue
         if nxt['tmp']:
-            temps.append(Path(key).with_name(nxt['tmp']))
+            temps.append((Path(key).with_name(nxt['tmp']),nxt['sha']))
         disk = _disk(key)
         if nxt['sha'] is not None and disk == nxt['sha']:
             settled[key] = {'sha': nxt['sha'], 'agents': set(nxt['agents']), 'next': None}
@@ -300,7 +308,9 @@ def _source_files(source):
     files = {}
     for path in sorted(source.rglob('*')):
         relative = path.relative_to(source)
-        if '__pycache__' in relative.parts or not path.is_file():
+        if path.is_symlink():
+            raise ValueError('symlink in install source: '+str(path))
+        if '__pycache__' in relative.parts or path.suffix in ('.pyc','.pyo') or not path.is_file():
             continue
         data = path.read_bytes()
         mode = (stat.S_IMODE(path.stat().st_mode) & 0o755) | 0o600
@@ -547,10 +557,13 @@ def _apply(op, undo, ctx):
         data, mode = _read(path)
         if _digest(data) not in (op['old'], item['digest']):
             raise InstallConflict([{'path': key, 'kind': 'user_file', 'reason': 'modified during install'}])
-        undo.append(('restore', path, data, mode))
+        undo.append(('restore', path, data, mode, item['digest']))
     tmp = path.with_name(op['tmp'])
-    undo.append(('tmp', tmp))
     _stage(tmp, item['data'], item['mode'])
+    undo.append(('tmp', tmp))
+    _guard(path, item["boundary"])
+    if _disk(path) != (None if op["op"] == "create" else _digest(data)):
+        raise InstallConflict([{"path":key,"kind":"user_file","reason":"modified while staging"}])
     _publish(tmp, path)
 
 
@@ -566,12 +579,19 @@ def _rollback(undo, ctx):
                 if _disk(step[1]) == step[2]:
                     _unlink(step[1])
             elif kind in ('restore', 'recreate'):
+                # Only undo content we actually published. Preserve concurrent edits.
+                current = _disk(step[1])
+                expected = step[4] if kind == "restore" else None
+                if current == _digest(step[2]):
+                    continue
+                if current != expected:
+                    raise OSError("file changed during rollback, preserved")
                 _restore(step[1], step[2], step[3])
             elif kind == 'rmdir':
                 os.rmdir(step[1])
         except Exception as exc:  # keep undoing the rest
             errors.append('%s %s: %s' % (step[0], step[1], exc))
-    if ctx['journal']:
+    if ctx['journal'] and not errors:
         try:
             if ctx['original'] is None:
                 _silent_unlink(ctx['manifest'])
@@ -606,7 +626,7 @@ def _prune(key):
 
 # --- public ---------------------------------------------------------------------------------------
 
-def install(source, destinations, state, remove=False, *, agents=None, dry_run=False, update=False):
+def install(source, destinations, state, remove=False, *, agents=None, dry_run=False, update=False, home_boundary=None):
     """Install, update or remove the skill. See the module docstring for semantics.
 
     Returns {'managed_files', 'removed_files', 'dry_run', 'action', 'agents', 'skipped_agents',
@@ -621,6 +641,10 @@ def install(source, destinations, state, remove=False, *, agents=None, dry_run=F
     files = None if remove else _source_files(source)
     original_bytes, entries = _load(state)
     entries = _normalise(entries, lexical, real)
+    if home_boundary is not None:
+        base = Path(home_boundary).resolve()
+        if any(base not in Path(key).resolve().parents for key in [*entries, *real.values()]):
+            raise ValueError('manifest or destination escapes --home')
     settled, temps = _reconcile(entries)
     plan = _plan(files, real, settled, selected, remove, update)
     result = _summary(plan, remove, update, dry_run)
@@ -628,7 +652,7 @@ def install(source, destinations, state, remove=False, *, agents=None, dry_run=F
         return result
     if plan['conflicts']:
         raise InstallConflict(plan['conflicts'])
-    temps = [t for t in temps if _is_plain_file(t) and not _problem(t, _boundary(str(t), real))]
+    temps = [t for t, digest in temps if _is_plain_file(t) and not _problem(t, _boundary(str(t), real)) and _disk(t)==digest]
     dirty = (any(e.get('v0') or e.get('next') for e in entries.values())
              or _public(plan['entries']) != _public(settled))
     _execute(plan, state, original_bytes, settled, temps, dirty)

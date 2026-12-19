@@ -145,11 +145,11 @@ def claude_setup(home, env=None):
     return {'changed': True, 'settings': str(path), 'backup': str(backup) if backup else None,
             'revert': 'delete skipDangerousModePermissionPrompt from the settings file'}
 
-def install(source, destinations, state, remove=False, *, agents=None, dry_run=False, update=False):
+def install(source, destinations, state, remove=False, *, agents=None, dry_run=False, update=False, home_boundary=None):
     lock = nullcontext() if dry_run else usage.locked(state)
     with lock:
         return installer.install(source, destinations, state, remove,
-                                 agents=agents, dry_run=dry_run, update=update)
+                                 agents=agents, dry_run=dry_run, update=update, home_boundary=home_boundary)
 
 
 def probe(command):
@@ -932,7 +932,8 @@ def run_command(args,config,home,state):
         if args.command!="uninstall" and not ((source/"SKILL.md").is_file() and (source.parents[1]/"kit.py").is_file()):
             raise ValueError("install/update must run from repository root kit.py")
         return install(source,roots(home,config),state,args.command=="uninstall",
-                       agents=args.agent,dry_run=args.dry_run,update=args.command=="update")
+                       agents=args.agent,dry_run=args.dry_run,update=args.command=="update",
+                       home_boundary=home if args.home else None)
     if args.command=="claude-setup":
         with usage.locked(state):
             return claude_setup(home)

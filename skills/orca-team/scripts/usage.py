@@ -151,7 +151,9 @@ def locked(state, name='.state.lock', timeout=30.0):
         raise ValueError('timeout must be None or a non-negative finite number')
     directory = Path(state)
     directory.mkdir(parents=True, exist_ok=True)
-    lock_path = (directory / name).resolve()
+    if (directory/name).is_symlink():
+        raise ValueError("lock path must not be a symbolic link")
+    lock_path = directory.resolve() / name
     key = str(lock_path)
     held = getattr(_HELD_LOCKS, 'paths', None)
     if held is None:
