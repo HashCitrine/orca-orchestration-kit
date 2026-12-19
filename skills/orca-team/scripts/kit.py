@@ -2,6 +2,8 @@
 """Portable, conservative installer for Orca team skills (Python 3.9+)."""
 import argparse
 from datetime import datetime, timezone
+from contextlib import nullcontext
+from uuid import uuid4
 import hashlib
 import json
 import os
@@ -10,7 +12,12 @@ import platform
 import shutil
 import subprocess
 import sys
-import usage
+if __package__:
+    from . import installer, model_catalog, usage
+else:
+    import installer, model_catalog, usage
+
+VERSION = "1.0.0"
 
 NAME = 'orca-team'
 AGENTS = ('codex','claude','agy','grok','opencode','pi','omp')
@@ -23,30 +30,44 @@ def read_json(path, default):
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else default
 
 def write_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix('.tmp')
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
-    temp.replace(path)
+    usage.atomic_json(path, value)
 
-def roots(home, config):
-    if platform.system() == 'Windows' and os.environ.get('APPDATA'):
-        config_home = Path(os.environ['APPDATA']).expanduser()
-    else:
-        config_home = Path(os.environ.get('XDG_CONFIG_HOME', str(home/'.config'))).expanduser()
-    values = {'codex': Path(os.environ.get('CODEX_HOME', str(home/'.codex')))/'skills',
-              'claude': home/'.claude/skills', 'agy': home/'.gemini/config/skills',
-              'grok': Path(os.environ.get('GROK_HOME', str(home/'.grok')))/'skills',
-              'opencode': Path(os.environ.get('OPENCODE_CONFIG_DIR', str(config_home/'opencode'))).expanduser()/'skills',
-              'pi': Path(os.environ.get('PI_CODING_AGENT_DIR', str(home/'.pi/agent'))).expanduser()/'skills',
-              'omp': home/'.agents/skills'}
-    for key, value in config.get('skill_roots', {}).items():
+
+def home_env(home, env=None):
+    if env is not None:
+        return env
+    return os.environ if home.resolve() == Path.home().resolve() else {}
+
+
+def roots(home, config, env=None):
+    env = home_env(home, env)
+    config_home = Path(env.get("XDG_CONFIG_HOME") or home / ".config").expanduser()
+    if platform.system() == "Windows" and env.get("APPDATA"):
+        config_home = Path(env["APPDATA"]).expanduser()
+    values = {
+        "codex": Path(env.get("CODEX_HOME") or home / ".codex").expanduser() / "skills",
+        "claude": claude_settings_path(home, env).parent / "skills",
+        "agy": home / ".gemini/config/skills",
+        "grok": Path(env.get("GROK_HOME") or home / ".grok").expanduser() / "skills",
+        "opencode": Path(env.get("OPENCODE_CONFIG_DIR") or config_home / "opencode").expanduser() / "skills",
+        "pi": Path(env.get("PI_CODING_AGENT_DIR") or home / ".pi/agent").expanduser() / "skills",
+        "omp": home / ".agents/skills",
+    }
+    # Orca can link its account-specific Codex skills directory to the canonical one.
+    canonical = home / ".codex/skills"
+    if values["codex"].is_symlink() and values["codex"].resolve() == canonical:
+        values["codex"] = canonical
+    for key, value in config.get("skill_roots", {}).items():
         if key not in values:
-            raise ValueError('unknown skill root: '+key)
-        path = Path(value).expanduser()
-        if not path.is_absolute():
-            raise ValueError('skill roots must be absolute')
-        values[key] = path
+            raise ValueError("unknown skill root: " + key)
+        values[key] = Path(value).expanduser()
+    for key, path in values.items():
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"skill_roots.{key} must be an absolute path without '..'")
+        if home.resolve() != Path.home().resolve() and home.resolve() not in path.resolve().parents:
+            raise ValueError(f"skill_roots.{key} escapes --home")
     return values
+
 
 def orca_command(system=None, env=None):
     env = os.environ if env is None else env
@@ -61,12 +82,14 @@ def safe_path(path):
     return not any(p.is_symlink() for p in [path, *path.parents])
 
 def claude_settings_path(home, env=None):
-    env = os.environ if env is None else env
+    env = home_env(home,env)
     base = Path(env['CLAUDE_CONFIG_DIR']).expanduser() if env.get('CLAUDE_CONFIG_DIR') else home/'.claude'
+    if not base.is_absolute() or '..' in base.parts:
+        raise ValueError('CLAUDE_CONFIG_DIR must be an absolute directory')
     return base/'settings.json'
 
 def orca_data_root(home, system=None, env=None):
-    env = os.environ if env is None else env
+    env = home_env(home,env)
     system = platform.system() if system is None else system
     if system == 'Darwin':
         return home/'Library/Application Support/orca'
@@ -97,10 +120,10 @@ def claude_readiness(home, system=None, env=None):
         return {'status': 'unknown', 'reason': 'Orca agent arguments not found; verify with a small worker task'}
     bypass = any('--dangerously-skip-permissions' in a or 'bypassPermissions' in a for a in args)
     if bypass and not accepted:
-        return {'status': 'needs_claude_setup', 'orca_args': args,
+        return {'status': 'needs_claude_setup', 'bypass_requested': bypass,
                 'reason': 'Claude waits on the bypass-permissions confirmation screen',
                 'action': 'run: python3 kit.py claude-setup'}
-    return {'status': 'ready', 'orca_args': args, 'bypass_confirmation_skipped': accepted}
+    return {'status': 'ready', 'bypass_requested': bypass, 'bypass_confirmation_skipped': accepted}
 
 def claude_setup(home, env=None):
     path = claude_settings_path(home, env)
@@ -114,40 +137,20 @@ def claude_setup(home, env=None):
         return {'changed': False, 'settings': str(path)}
     backup = None
     if original is not None:
-        backup = path.with_name(path.name+'.orca-team-backup-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
-        if backup.exists():
-            raise ValueError('backup path exists: '+str(backup))
-        backup.write_bytes(original)
+        backup = path.with_name(path.name+'.orca-team-backup-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
+        with os.fdopen(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as output:
+            output.write(original)
     settings['skipDangerousModePermissionPrompt'] = True
     write_json(path, settings)
     return {'changed': True, 'settings': str(path), 'backup': str(backup) if backup else None,
             'revert': 'delete skipDangerousModePermissionPrompt from the settings file'}
 
-def install(source, destinations, state, remove=False):
-    manifest_path = state/'manifest.json'
-    old = read_json(manifest_path, {})
-    desired = {} if remove else {str(root/NAME/p.relative_to(source)): p.read_bytes()
-                                 for root in destinations.values()
-                                 for p in source.rglob('*') if p.is_file() and '__pycache__' not in p.parts}
-    # Preflight every file before any mutation. Existing unowned files are never adopted.
-    for name in set(old) | set(desired):
-        path = Path(name)
-        if not safe_path(path):
-            raise ValueError('symlink conflict: '+name)
-        if path.exists() and (not path.is_file() or name not in old or digest(path.read_bytes()) != old[name]):
-            raise ValueError('user file conflict, preserved: '+name)
-    for name in old.keys() - desired.keys():
-        Path(name).unlink(missing_ok=True)
-    for name, data in desired.items():
-        path = Path(name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name+'.orca-team-tmp')
-        if temporary.exists() or temporary.is_symlink():
-            raise ValueError('temporary path conflict: '+str(temporary))
-        temporary.write_bytes(data)
-        temporary.replace(path)
-    write_json(manifest_path, {n: digest(d) for n, d in desired.items()})
-    return {'managed_files': len(desired), 'removed_files': len(old.keys()-desired.keys())}
+def install(source, destinations, state, remove=False, *, agents=None, dry_run=False, update=False):
+    lock = nullcontext() if dry_run else usage.locked(state)
+    with lock:
+        return installer.install(source, destinations, state, remove,
+                                 agents=agents, dry_run=dry_run, update=update)
+
 
 def probe(command):
     executable = shutil.which(command)
@@ -163,6 +166,26 @@ def probe(command):
     except (OSError, subprocess.TimeoutExpired):
         return {'available': True, 'path': executable, 'help_ok': False}
 
+def runtime_check(config):
+    try:
+        connected = orca_read(config, "status")["result"]["runtime"]["reachable"] is True
+    except (ValueError, KeyError, TypeError):
+        connected = False
+    binding = "unknown"
+    handle = os.environ.get("ORCA_TERMINAL_HANDLE")
+    if connected and handle:
+        try:
+            data = orca_read(config, "terminal", "list")["result"]
+            match = next((t for t in data["terminals"] if t["handle"] == handle), None)
+            if match:
+                binding = "bound" if match.get("connected") and not match.get("orphaned") else "disconnected"
+            elif not data.get("truncated"):
+                binding = "not_found"
+        except (KeyError, TypeError, ValueError):
+            pass
+    return {"orca_connected": connected, "coordinator_terminal": binding}
+
+
 def doctor(home, config, state):
     commands = {'orca': orca_command(), **{agent: agent for agent in AGENTS}}
     commands.update(config.get('executables', {}))
@@ -171,10 +194,12 @@ def doctor(home, config, state):
     fingerprint = digest(json.dumps({'config':config,'tools':observations,'claude_worker':claude_worker},
                                     sort_keys=True).encode())
     previous = read_json(state/'capabilities.json', {})
-    report = {'platform': platform.system(), 'tools': observations,
+    runtime = runtime_check(config) if observations.get('orca',{}).get("help_ok") else {
+                   "orca_connected":False,"coordinator_terminal":"unknown"}
+    report = {'platform': platform.system(), 'tools': observations, 'runtime': runtime, 'version': VERSION,
               'changed': previous.get('fingerprint') != fingerprint,
               'fingerprint': fingerprint, 'models': config.get('models', {}),
-              'model_verification': 'runtime preflight required; defaults inherited',
+              'model_verification': 'setup and local worker receipt required',
               'claude_worker': claude_worker,
               'skill_roots': {k:str(v) for k,v in roots(home,config).items()}}
     write_json(state/'capabilities.json',report)
@@ -182,11 +207,7 @@ def doctor(home, config, state):
 
 
 def routing_defaults():
-    base = Path(__file__).resolve().parent
-    path = base/'routing.json'
-    if not path.exists():
-        path = base/'skills'/NAME/'scripts/routing.json'
-    return read_json(path, {})
+    return read_json(Path(__file__).with_name("routing.json"), {})
 
 
 PROFILE_FIELDS = {'agent','model','effort','effort_mode','fallback','upgrade','quota_groups','require_quota'}
@@ -238,8 +259,9 @@ def routing_config(config):
         for edge in ('fallback','upgrade'):
             if p.get(edge) and p[edge] not in profiles:
                 raise ValueError('unknown '+edge+' profile: '+name)
-    if any(v not in profiles for v in routes.values()):
-        raise ValueError('route references unknown profile')
+    for task,name in routes.items():
+        if not isinstance(name,str) or name not in profiles:
+            raise ValueError(f'routes.{task} must name one known profile, e.g. "standard"')
     for edge in ('fallback','upgrade'):
         for start in profiles:
             seen=set();current=start
@@ -379,10 +401,15 @@ def _matching_profile(profiles, agent, model, effort, preferred_mode=None):
     return matches[0]
 
 
+def launch_args(p):
+    argv = ["--agent", AGENT_IDS.get(p["agent"],p["agent"]), "--model", p["model"]]
+    if p["effort_mode"] == "flag":
+        argv.extend(["--effort",p["effort"]])
+    return argv
+
+
 def _ready_result(name, p, task_type, complexity, rejected, explicit, upgraded, implementation_agent):
-    argv=['--agent',AGENT_IDS.get(p['agent'],p['agent']),'--model',p['model']]
-    if p['effort_mode']=='flag':
-        argv+=['--effort',p['effort']]
+    argv = launch_args(p)
     return {'status':'ready','profile':name,**p,'launch_args':argv,
             'reason':task_type+'/'+complexity,'rejected':rejected,'explicit':explicit,
             'upgrades':1 if upgraded else 0,'actual_model':'unverified until launch receipt/provider response',
@@ -541,8 +568,9 @@ def route(config, state, task_type, complexity='normal', profile=None, model=Non
 
 def orca_read(config, *args):
     executable=config.get('executables',{}).get('orca',orca_command())
+    scope = [] if args[:2] == ("account", "list") else ["--environment", "local"]
     try:
-        result=subprocess.run([executable,*args,'--json'],capture_output=True,text=True,
+        result=subprocess.run([executable,*args,*scope,'--json'],capture_output=True,text=True,
                               encoding='utf-8',errors='replace',timeout=20,shell=False)
     except (OSError,subprocess.TimeoutExpired):
         raise ValueError('Orca 연결 실패: 앱 실행과 CLI 경로를 확인하세요.') from None
@@ -555,42 +583,174 @@ def orca_read(config, *args):
     return payload
 
 
-def setup(home, config, state, agent):
-    profiles,_=routing_config(config)
-    executable=config.get('executables',{}).get(agent,agent)
-    cli=probe(executable)
-    installed=(roots(home,config)[agent]/NAME/'SKILL.md').is_file()
-    try:
-        result=orca_read(config,'status')['result']
-        connected=result.get('runtime',{}).get('reachable') is True
-    except (ValueError,KeyError,TypeError):
-        connected=False
-    checks={'python':sys.version.split()[0],'git':bool(shutil.which('git')),
-            'orca_connected':connected,'agent_cli':bool(cli.get('available') and cli.get('help_ok')),
-            'skill_installed':installed}
-    candidates={name:route(config,state,'implementation',profile=name)['status']
-                for name,p in profiles.items() if p['agent']==agent}
-    next_steps=[]
-    if not checks['git']:next_steps.append('일반 터미널: Git을 설치하고 git --version을 확인하세요.')
-    if not connected:next_steps.append('Orca 앱을 실행하고 해당 환경의 Orca CLI 연결을 확인하세요.')
-    if not checks['agent_cli']:next_steps.append(agent+' CLI를 공식 안내로 설치하고 새 터미널에서 실행해 로그인하세요.')
-    if not installed:next_steps.append('키트 저장소: python3 kit.py install (Windows: py -3 kit.py install)')
-    if not candidates:next_steps.append('이 도구의 기본 프로필이 없습니다. 에이전트에게 지원 모델·effort를 확인하고 로컬 profiles에 전체 프로필을 추가하도록 요청하세요.')
-    elif any(v!='ready' for v in candidates.values()):next_steps.append('Orca의 새 에이전트 대화에서 아래 요청문으로 작은 모델 검증을 진행하세요.')
-    if not next_steps:next_steps.append('Orca에서 작업할 프로젝트를 열고 새 대화에서 orca-team을 호출하세요.')
-    identities={a:tool_identity(a,config) for a in AGENTS}
-    write_json(state/'setup-observation.json',{'observed_at':datetime.now(timezone.utc).isoformat(),'identities':identities})
-    return {'agent':agent,'checks':checks,'profiles':candidates,'next_steps':next_steps,
-            'authentication':'CLI 존재만 확인했습니다. 각 도구에서 로그인 여부를 확인하세요.',
-            'prompt':'orca-team 스킬을 읽고 '+agent+'로 첫 읽기 전용 작업을 준비해줘. 사용할 프로필이 없으면 지원 모델과 effort를 확인해 로컬 프로필을 구성해줘. setup을 다시 실행한 뒤 현재 Orca 작업 공간에서 작은 검증 작업을 실행하고, 성공한 Dispatch를 verify-profile로 등록해줘. 완료 보고 처리와 작업자 회수까지 진행하고 결과를 알려줘.'}
-
-
 def parse_time(value):
-    parsed=datetime.fromisoformat(value.replace('Z','+00:00'))
+    if not isinstance(value, str):
+        raise ValueError("expected ISO timestamp")
+    parsed = datetime.fromisoformat(value.replace('Z','+00:00'))
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
 
 
-def verify_profile(config,state,name,dispatch_id,effort=None):
+def verification_status(p, evidence, identity, catalog=None):
+    if not identity:
+        return "executable_missing"
+    record = evidence.get(profile_key(p))
+    if not isinstance(record,dict) or not record.get("dispatch_id"):
+        return "missing"
+    if record.get("identity") != identity:
+        return "changed"
+    if record.get("resolved_model") and (catalog or {}).get("resolved_model") not in (None, record["resolved_model"]):
+        return "alias_changed"
+    try:
+        age = (datetime.now(timezone.utc) - parse_time(record.get("verified_at"))).total_seconds()
+    except (ValueError, OverflowError):
+        return "invalid"
+    return "verified" if 0 <= age <= 7 * 86400 else "expired"
+
+
+def load_object(path):
+    data = read_json(path, {})
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} must contain a JSON object")
+    return data
+
+
+def catalog_status(state, profile):
+    return model_catalog.lookup(load_object(state / model_catalog.FILE), profile)
+
+
+def profile_details(name, p, state, config):
+    discovery = catalog_status(state,p)
+    verified = verification_status(p, load_object(state/"model-evidence.json"),
+                                   tool_identity(p["agent"],config),discovery)
+    limits = usage.status(state,p,config)
+    gate = quota_gate(config,state,p)
+    if limits["state"] == "protected":
+        status,reason = "protected","한도 보호 중입니다. 재설정 시각을 확인하세요."
+    elif model_catalog.exclusion(discovery):
+        status,reason = discovery["status"],"모델이나 effort가 현재 목록에 없습니다. 같은 도구의 다른 후보를 확인하세요."
+    elif gate:
+        status,reason = "quota_unknown",gate
+    elif verified != "verified":
+        status,reason = "blocked",verified
+    else:
+        status,reason = "ready","verified"
+    return {"profile":name,**p,"catalog":discovery,"verification":verified,
+            "verified_efforts":verified_efforts(config,state,p),
+            "usage":limits,"status":status,"reason":reason,
+            "automatic_effort":automatic_effort_ok(p)}
+
+
+def models(config, state, agent=None, refresh=False):
+    agents = (agent,) if agent else AGENTS
+    profiles,_ = routing_config(config)
+    path = state / model_catalog.FILE
+    if refresh:
+        observations = model_catalog.discover(config, agents, orca_read, AGENT_IDS)
+        with usage.locked(state):
+            data = load_object(path)
+            data.update(observations)
+            write_json(path, data)
+    else:
+        data = load_object(path)
+    return {"version":VERSION,"max_age_seconds":model_catalog.CACHE_SECONDS,
+            "agents":{a:data.get(a,{"sources":[]}) for a in agents},
+            "profiles":{name:profile_details(name,p,state,config)
+                        for name,p in profiles.items() if p["agent"] in agents}}
+
+
+def observe_setup(state, agent, identity):
+    path = state / "setup-observations.json"
+    key = uuid4().hex
+    with usage.locked(state):
+        history = load_object(path)
+        rows = history.get(agent, [])
+        if not isinstance(rows,list):
+            raise ValueError("invalid setup-observations.json history")
+        row = {"id":key,"observed_at":datetime.now(timezone.utc).isoformat(),"identity":identity}
+        history[agent] = [*rows[-63:], row]
+        write_json(path,history)
+    return key
+
+
+def matching_observation(state, agent, identity, started, requested):
+    rows = load_object(state / "setup-observations.json").get(agent, [])
+    for row in reversed(rows):
+        if requested and row["id"] != requested:
+            continue
+        if parse_time(row["observed_at"]) <= started:
+            return row["id"] if row["identity"] == identity else None
+    if requested:
+        return None
+    # v0 clients wrote one snapshot containing identities for all tools.
+    legacy = load_object(state / "setup-observation.json")
+    if legacy.get("identities",{}).get(agent) == identity and parse_time(legacy["observed_at"]) <= started:
+        return "legacy"
+    return None
+
+
+def setup(home, config, state, agent, effort=None, profile=None):
+    profiles,_ = routing_config(config)
+    if profile and (profile not in profiles or profiles[profile]["agent"] != agent):
+        raise ValueError("--profile must belong to --agent")
+    if effort and (not profile or profiles[profile]["effort_mode"] != "flag"):
+        raise ValueError("setup --effort requires a flag-based --profile")
+    cli = probe(config.get("executables",{}).get(agent,agent))
+    installed = (roots(home,config)[agent]/NAME/"SKILL.md").is_file()
+    checks = {"python":sys.version.split()[0],"git":bool(shutil.which("git")),
+              **runtime_check(config),"agent_cli":bool(cli.get("available") and cli.get("help_ok")),
+              "skill_installed":installed}
+    claude = claude_readiness(home) if agent=="claude" else None
+    needs_claude = claude and claude["status"]=="needs_claude_setup"
+    key = observe_setup(state, agent, tool_identity(agent,config))
+    details = {}
+    for name,p in profiles.items():
+        if p["agent"] != agent or (profile and name != profile):
+            continue
+        if effort:
+            p = {**p,"effort":effort}
+            validate_profile(name,p)
+        row = details[name] = profile_details(name,p,state,config)
+        if needs_claude:
+            row.update(status="needs_claude_setup",reason=claude["reason"])
+        elif row["status"]=="blocked" and checks["agent_cli"] and checks["orca_connected"] and installed \
+                and row["verification"] != "executable_missing" and (automatic_effort_ok(p) or effort):
+            row["bootstrap_args"] = launch_args(p)
+            row["bootstrap_task"] = "현재 작업 공간의 최상위 파일 이름 하나만 확인해 보고하세요. 변경, 외부 전송, 하위 작업은 금지합니다."
+            row["verify_args"] = ["verify-profile","--profile",name,"--dispatch","<dispatchId>","--observation-id",key]
+            if effort:
+                row["verify_args"].extend(["--effort",effort])
+    candidates = {name:("ready" if r["status"]=="ready" else "blocked") for name,r in details.items()}
+    steps = []
+    if not checks["git"]:
+        steps.append("Git을 설치하고 git --version을 확인하세요.")
+    if not checks["orca_connected"]:
+        steps.append("Orca 앱을 실행하고 로컬 CLI 연결을 확인하세요.")
+    if checks["coordinator_terminal"] != "bound":
+        steps.append("대상 Orca 작업 공간에서 조정자 터미널과 작업 경로를 확인하세요.")
+    if not checks["agent_cli"]:
+        steps.append(agent+" CLI 설치와 로그인을 확인하세요.")
+    if needs_claude:
+        steps.append("Claude의 권한 확인 화면을 직접 검토하세요. 설정 변경은 사용자가 결정합니다.")
+    if not installed:
+        steps.append("저장소에서 python3 kit.py install --agent "+agent+" 를 실행하세요.")
+    if not candidates:
+        steps.append("기본 프로필이 없습니다. models refresh --agent "+agent+" 로 목록을 확인하고 로컬 프로필을 추가하세요.")
+    elif "ready" in candidates.values():
+        steps.insert(0,"사용 가능한 프로필을 먼저 사용하세요. 나머지는 선택 사항입니다.")
+    for name,row in details.items():
+        if row["status"] in ("protected","quota_unknown","missing","unsupported_effort"):
+            steps.append(name+" — "+row["reason"])
+        elif "bootstrap_args" in row:
+            steps.append(name+" — 읽기 전용 시험 후 verify_args로 성공한 Dispatch를 등록하세요.")
+    return {"agent":agent,"checks":checks,"profiles":candidates,"profile_details":details,
+            "claude_worker":claude,"observation_id":key,"next_steps":steps,
+            "authentication":"로그인 상태는 미확인입니다. CLI 설치와 모델 목록만으로 인증을 판단할 수 없습니다.",
+            "prompt":"orca-team 스킬을 읽고 "+agent+"로 읽기 전용 작업을 준비해줘. 사용량을 갱신하고 setup 결과를 확인해줘. "
+                     "검증이 필요한 경우에만 bootstrap_args로 작은 읽기 전용 시험을 하고 성공한 Dispatch를 verify-profile로 등록해줘. "
+                     "완료 보고 처리와 작업자 회수까지 진행해줘."}
+
+
+def verify_profile(config,state,name,dispatch_id,effort=None,observation_id=None):
     if os.environ.get('ORCA_ENVIRONMENT') or os.environ.get('ORCA_PAIRING_CODE'):
         raise ValueError('원격 Orca 환경의 검증 등록은 지원하지 않습니다.')
     profiles,_=routing_config(config)
@@ -598,7 +758,7 @@ def verify_profile(config,state,name,dispatch_id,effort=None):
     p=dict(profiles[name])
     if effort is not None:
         if p['effort_mode']!='flag':raise ValueError('flag 방식 프로필에만 --effort를 사용할 수 있습니다.')
-        p['effort']=effort;routing_config({'profiles':{'override':p}})
+        p['effort']=effort;validate_profile(name,p)
     # Query the live runtime, never accept caller-provided completion JSON.
     payload=orca_read(config,'orchestration','worker-show','--dispatch',dispatch_id,'--full')
     try:
@@ -616,11 +776,9 @@ def verify_profile(config,state,name,dispatch_id,effort=None):
         completed=parse_time(dispatch['completedAt']);started=parse_time(worker['createdAt'])
         age=(datetime.now(timezone.utc)-completed).total_seconds()
         if not 0<=age<=7*86400 or completed<started:raise ValueError('완료 시각이 유효하지 않거나 7일이 지났습니다.')
-        observation=read_json(state/'setup-observation.json',{})
         identity=tool_identity(p['agent'],config)
-        if (not identity or observation['identities'][p['agent']]!=identity
-                or parse_time(observation['observed_at'])>started
-                or identity['mtime_ns']/1e9>started.timestamp()):
+        observed = matching_observation(state, p["agent"],identity,started,observation_id)
+        if not identity or not observed or identity["mtime_ns"]/1e9 > started.timestamp():
             raise ValueError('작업 전 setup 기록과 현재 실행 파일이 일치해야 합니다. setup 후 새 검증 작업을 실행하세요.')
     except (KeyError,TypeError,AttributeError):
         raise ValueError('검증 필드 또는 작업 전 setup 기록이 없습니다. 등록하지 않았습니다.') from None
@@ -628,115 +786,229 @@ def verify_profile(config,state,name,dispatch_id,effort=None):
             'source':'Orca worker-show: succeeded + launch.effective','actual_model':effective['model'],
             'actual_effort':p['effort'] if p['effort_mode']=='flag' else None,
             'runtime_id':payload.get('_meta',{}).get('runtimeId')}
-    path=state/'model-evidence.json';evidence=read_json(path,{})
-    if not isinstance(evidence,dict):raise ValueError('검증 파일이 JSON 객체가 아닙니다.')
-    key=profile_key(p);changed=evidence.get(key)!=record
-    if changed:
-        evidence[key]=record;write_json(path,evidence)
+    record["observation_id"] = observed
+    discovery = catalog_status(state,p)
+    if discovery.get("resolved_model"):
+        record["resolved_model"] = discovery["resolved_model"]
+    path = state / "model-evidence.json"
+    key = profile_key(p)
+    with usage.locked(state):
+        evidence = load_object(path)
+        previous = evidence.get(key,{})
+        if previous.get("dispatch_id") == dispatch_id:
+            changed = False
+        elif previous and parse_time(previous["verified_at"]) > completed:
+            raise ValueError("A newer verification already exists for this model and effort")
+        else:
+            evidence[key] = record
+            write_json(path,evidence)
+            changed = True
     return {'status':'verified','profile':name,'changed':changed,'verified_at':record['verified_at'],
             'dispatch_id':dispatch_id,'next_step':'조정자가 완료 메시지를 처리하고 작업자를 회수하세요.'}
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['install','update','uninstall','doctor','claude-setup','route','setup','verify-profile','usage'])
-    parser.add_argument('--home',type=Path,default=Path.home(),help='isolated installation home for tests')
-    parser.add_argument('--task-type', choices=['simple','implementation','test','design','debug','review'])
-    parser.add_argument('--complexity', choices=['normal','complex'], default='normal')
-    parser.add_argument('--profile')
-    parser.add_argument('--candidates',action='store_true',help='read-only task-approved candidate report')
-    parser.add_argument('--select-profile',help='coordinator choice from task-approved candidates')
-    parser.add_argument('--selection-reason',help='why the coordinator selected this candidate')
-    parser.add_argument('--model')
-    parser.add_argument('--effort')
-    parser.add_argument('--agent', choices=list(AGENTS))
-    parser.add_argument('--prior', type=Path, help='previous route JSON for a quality-failure upgrade')
-    parser.add_argument('--failure', choices=['quality','auth','network','installation'])
-    parser.add_argument('--settled', action='store_true', help='coordinator has verified prior Dispatch settlement')
-    parser.add_argument('--implementation-agent', choices=list(AGENTS))
-    parser.add_argument('usage_action',nargs='?',choices=['refresh','show','set'])
-    parser.add_argument('--account',help='local non-personal account label for manual input')
-    parser.add_argument('--group')
-    parser.add_argument('--remaining',type=float)
-    parser.add_argument('--window-minutes',type=int)
-    parser.add_argument('--resets-at',type=float,help='Unix timestamp in seconds')
-    parser.add_argument('--dispatch')
-    parser.add_argument('--json',action='store_true',help='machine-readable setup report')
-    args=parser.parse_args()
-    state=args.home/'.config/orca-orchestration-kit'
-    try:
-        config=read_json(state/'config.json',{})
-        if not isinstance(config,dict) or set(config)-{'executables','skill_roots','models','efforts','max_workers','profiles','routes','candidates','usage','decision'}:
-            raise ValueError('unsupported configuration keys')
-        decision=config.get('decision',{})
-        if (not isinstance(decision,dict) or set(decision)-{'provider'}
-                or decision.get('provider','auto') not in ('auto','auto-openai','jev','openai','none')):
-            raise ValueError('decision.provider must be auto, auto-openai, jev, openai, or none')
-        max_workers=config.get('max_workers')
-        if max_workers is not None and (type(max_workers) is not int or max_workers < 1):
-            raise ValueError('max_workers must be null (automatic) or a positive integer')
-        for section in ('executables','skill_roots','models','efforts'):
-            values=config.get(section,{})
-            if not isinstance(values,dict) or any(not isinstance(v,str) or not v.strip() for v in values.values()):
-                raise ValueError(section+' must map names to nonempty strings')
-            allowed=set(AGENTS)|({'orca'} if section=='executables' else set())
-            if set(values)-allowed:
-                raise ValueError('unknown agent in '+section)
-        for agent in config.get('efforts',{}):
-            if agent not in config.get('models',{}):
-                raise ValueError('effort requires an explicit model')
-        profiles,_=routing_config(config)
-        usage_policy=usage.policy(config)
-        if any(name not in profiles for names in usage_policy['alternatives'].values() for name in names):
-            raise ValueError('unknown usage alternative profile')
-        if args.command=='usage':
-            if args.usage_action=='refresh':
-                cached=[]
-                def orca_limits():
-                    # One Orca call serves Claude, AGY and Grok.
-                    if not cached:cached.append(orca_read(config,'account','list'))
-                    return cached[0]
-                agents=[args.agent] if args.agent else list(AGENTS)
-                refreshed=[usage.refresh(state,config,a,orca_limits) for a in agents]
-                result=refreshed[0] if args.agent else {'status':'refreshed','agents':refreshed}
-            elif args.usage_action=='show':
-                result={'profiles':{name:usage.status(state,p,config) for name,p in profiles.items()}}
-            elif args.usage_action=='set':
-                if not args.agent or not args.account or not args.group or any(v is None for v in [args.remaining,args.window_minutes,args.resets_at]):
-                    raise ValueError('set requires --agent --account --group --remaining --window-minutes --resets-at')
-                result=usage.observe(state,args.agent,args.account,args.group,args.remaining,args.window_minutes,args.resets_at)
-            else:raise ValueError('usage requires refresh, show or set')
-        elif args.command=='setup':
-            if not args.agent:raise ValueError('--agent required')
-            result=setup(args.home,config,state,args.agent)
-        elif args.command=='verify-profile':
-            if not args.profile or not args.dispatch:raise ValueError('--profile and --dispatch required')
-            result=verify_profile(config,state,args.profile,args.dispatch,args.effort)
-        elif args.command=='route':
-            if not args.task_type:
-                raise ValueError('--task-type required')
-            if args.candidates or args.select_profile:
-                if (args.candidates and args.select_profile) or any((args.profile,args.model,args.agent,args.prior,args.failure,args.settled)) or (args.candidates and args.effort):
-                    raise ValueError('candidate modes cannot combine with explicit overrides or upgrades')
-                if args.candidates:
-                    if args.selection_reason:raise ValueError('--selection-reason requires --select-profile')
-                    result=route_candidates(config,state,args.task_type,args.complexity,args.implementation_agent)
-                else:
-                    result=select_candidate(config,state,args.task_type,args.select_profile,args.selection_reason,args.complexity,args.implementation_agent,args.effort)
-            else:
-                if args.selection_reason:raise ValueError('--selection-reason requires --select-profile')
-                result=route(config,state,args.task_type,args.complexity,args.profile,args.model,args.effort,
-                             args.agent,read_json(args.prior,{}) if args.prior else None,args.failure,
-                             args.settled,args.implementation_agent)
-        elif args.command=='doctor':
-            result=doctor(args.home,config,state)
-        elif args.command=='claude-setup':
-            result=claude_setup(args.home)
+def parser():
+    root = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
+    root.add_argument("--version",action="version",version=VERSION)
+    root.add_argument("--home",type=Path,help="isolated installation home for tests")
+    root.add_argument("--json",action="store_true")
+    commands = root.add_subparsers(dest="command",required=True)
+
+    def command(name,help_text):
+        p = commands.add_parser(name,help=help_text,description=help_text,allow_abbrev=False)
+        p.add_argument("--home",type=Path,default=argparse.SUPPRESS,help="isolated installation home")
+        p.add_argument("--json",action="store_true",default=argparse.SUPPRESS)
+        return p
+
+    for name,description in (("install","Install selected tools or all seven"),
+                             ("update","Update managed installations already on disk"),
+                             ("uninstall","Remove only managed files")):
+        p = command(name,description)
+        p.add_argument("--agent",choices=AGENTS,action="append",help="repeat to select several tools")
+        p.add_argument("--dry-run",action="store_true",help="preview changes and conflicts without writing")
+    command("doctor","Inspect local tools, Orca, and coordinator terminal binding")
+    command("claude-setup","Opt in to skipping the Claude bypass confirmation screen")
+    p = command("setup","Check prerequisites and record a pre-launch observation")
+    p.add_argument("--agent",choices=AGENTS,required=True)
+    p.add_argument("--profile")
+    p.add_argument("--effort",choices=EFFORTS)
+    p = command("verify-profile","Register a completed local worker receipt")
+    p.add_argument("--profile",required=True)
+    p.add_argument("--dispatch",required=True)
+    p.add_argument("--effort",choices=EFFORTS)
+    p.add_argument("--observation-id")
+    p = command("models","Refresh explicitly or inspect saved model and effort catalogs")
+    p.add_argument("action",choices=("refresh","list"))
+    p.add_argument("--agent",choices=AGENTS)
+    p = command("usage","Inspect or update quota windows")
+    p.add_argument("action",choices=("refresh","show","set"))
+    p.add_argument("--agent",choices=AGENTS)
+    p.add_argument("--account",help="local non-personal account label for manual input")
+    p.add_argument("--group")
+    p.add_argument("--remaining",type=float)
+    p.add_argument("--window-minutes",type=int)
+    p.add_argument("--resets-at",type=float,help="Unix timestamp in seconds")
+    p = command("route","Read-only local selection. Does not launch a worker.")
+    p.add_argument("--task-type",required=True,choices=("simple","implementation","test","design","debug","review"))
+    p.add_argument("--complexity",choices=("normal","complex"),default="normal")
+    p.add_argument("--profile")
+    p.add_argument("--candidates",action="store_true",help="list task-approved choices")
+    p.add_argument("--select-profile",help="coordinator choice from task-approved candidates")
+    p.add_argument("--selection-reason")
+    p.add_argument("--model")
+    p.add_argument("--effort",choices=EFFORTS)
+    p.add_argument("--agent",choices=AGENTS)
+    p.add_argument("--prior",type=Path,help="previous route JSON for a quality-failure upgrade")
+    p.add_argument("--failure",choices=("quality","auth","network","installation"))
+    p.add_argument("--settled",action="store_true")
+    p.add_argument("--implementation-agent",choices=AGENTS)
+    p.add_argument("--implementation-model",help="observed implementation model ID")
+    p.add_argument("--implementation-provider",help="observed provider ID, when known")
+    return root
+
+
+def usage_command(args,config,state):
+    if args.action == "refresh":
+        cached = None
+        error = None
+        def orca_limits():
+            nonlocal cached,error
+            if error:
+                raise ValueError(error)
+            if cached is None:
+                try:
+                    cached = orca_read(config,"account","list")
+                except ValueError as exc:
+                    error = str(exc) or "account lookup failed"
+                    raise
+            return cached
+        agents = [args.agent] if args.agent else AGENTS
+        rows = [usage.refresh(state,config,a,orca_limits) for a in agents]
+        return rows[0] if args.agent else {"status":"refreshed","agents":rows}
+    if args.action == "show":
+        profiles,_ = routing_config(config)
+        return {"profiles":{name:usage.status(state,p,config) for name,p in profiles.items()
+                            if not args.agent or args.agent == p["agent"]}}
+    if not args.agent or not args.account or not args.group or None in (args.remaining,args.window_minutes,args.resets_at):
+        raise ValueError("set requires --agent --account --group --remaining --window-minutes --resets-at")
+    return usage.observe(state,args.agent,args.account,args.group,args.remaining,args.window_minutes,args.resets_at)
+
+
+def route_command(args,config,state):
+    if args.selection_reason and not args.select_profile:
+        raise ValueError("--selection-reason requires --select-profile")
+    if args.candidates or args.select_profile:
+        if (args.candidates and args.select_profile) or any((args.profile,args.model,args.agent,args.prior,args.failure,args.settled)) or (args.candidates and args.effort):
+            raise ValueError("candidate modes cannot combine with explicit overrides or upgrades")
+        if args.candidates:
+            result=route_candidates(config,state,args.task_type,args.complexity,args.implementation_agent)
         else:
-            source=Path(__file__).resolve().parent/'skills'/NAME
-            if args.command!='uninstall' and not (source/'SKILL.md').is_file():
-                raise ValueError('install/update must run from repository root kit.py')
-            result=install(source,roots(args.home,config),state,args.command=='uninstall')
+            result=select_candidate(config,state,args.task_type,args.select_profile,args.selection_reason,
+                                    args.complexity,args.implementation_agent,args.effort)
+    else:
+        prior = load_object(args.prior) if args.prior else None
+        if args.prior and (not prior or any((args.agent,args.profile,args.model,args.effort))):
+            raise ValueError("--prior requires a complete previous route and cannot combine with overrides")
+        if not args.prior and (args.failure or args.settled):
+            raise ValueError("--prior is required for an upgrade")
+        result=route(config,state,args.task_type,args.complexity,args.profile,args.model,args.effort,
+                     args.agent,prior,args.failure,args.settled,args.implementation_agent)
+    for row in result.get("candidates",[result]):
+        if row.get("agent"):
+            row["catalog"] = catalog_status(state,row)
+            if args.task_type=="review":
+                row["independence"] = review_independence(row,args)
+    return result
+
+
+def review_independence(row,args):
+    model = row["catalog"].get("resolved_model") or row["model"]
+    provider = None
+    if row["agent"] in ("omp","opencode","pi") and "/" in model:
+        provider,model = model.split("/",1)
+    elif row["agent"]=="claude":
+        provider = "anthropic"
+        model = row["catalog"].get("resolved_model")
+    elif row["agent"]=="codex":
+        provider = "openai"
+    implementation = args.implementation_model
+    other_provider = args.implementation_provider
+    if implementation and "/" in implementation:
+        prefix,implementation = implementation.split("/",1)
+        other_provider = other_provider or prefix
+    def distinct(left,right):
+        return left!=right if left and right else None
+    return {"tool":distinct(row["agent"],args.implementation_agent),
+            "provider":distinct(provider,other_provider),"model":distinct(model,implementation)}
+
+
+def run_command(args,config,home,state):
+    if args.command in ("install","update","uninstall"):
+        source = Path(__file__).resolve().parents[1]
+        if args.command!="uninstall" and not ((source/"SKILL.md").is_file() and (source.parents[1]/"kit.py").is_file()):
+            raise ValueError("install/update must run from repository root kit.py")
+        return install(source,roots(home,config),state,args.command=="uninstall",
+                       agents=args.agent,dry_run=args.dry_run,update=args.command=="update")
+    if args.command=="claude-setup":
+        with usage.locked(state):
+            return claude_setup(home)
+    if args.command=="doctor":
+        return doctor(home,config,state)
+    if args.command=="models":
+        return models(config,state,args.agent,args.action=="refresh")
+    if args.command=="setup":
+        return setup(home,config,state,args.agent,args.effort,args.profile)
+    if args.command=="verify-profile":
+        return verify_profile(config,state,args.profile,args.dispatch,args.effort,args.observation_id)
+    if args.command=="route":
+        return route_command(args,config,state)
+    return usage_command(args,config,state)
+
+
+def validate_config(config,command):
+    if command in ("install", "update", "uninstall", "claude-setup"):
+        roots_config=config.get("skill_roots",{})
+        if command != "claude-setup" and (not isinstance(roots_config,dict) or any(
+                not isinstance(v,str) or not v.strip() for v in roots_config.values())):
+            raise ValueError("skill_roots must map tool names to absolute directories")
+        return
+    if not isinstance(config,dict) or set(config)-{'executables','skill_roots','models','efforts','max_workers','profiles','routes','candidates','usage','decision'}:
+        raise ValueError('unsupported configuration keys')
+    decision=config.get('decision',{})
+    if (not isinstance(decision,dict) or set(decision)-{'provider'}
+            or decision.get('provider','auto') not in ('auto','auto-openai','jev','openai','none')):
+        raise ValueError('decision.provider must be auto, auto-openai, jev, openai, or none')
+    max_workers=config.get('max_workers')
+    if max_workers is not None and (type(max_workers) is not int or max_workers < 1):
+        raise ValueError('max_workers must be null (automatic) or a positive integer')
+    for section in ('executables','skill_roots','models','efforts'):
+        values=config.get(section,{})
+        if not isinstance(values,dict) or any(not isinstance(v,str) or not v.strip() for v in values.values()):
+            raise ValueError(section+' must map names to nonempty strings')
+        allowed=set(AGENTS)|({'orca'} if section=='executables' else set())
+        if set(values)-allowed:
+            raise ValueError('unknown agent in '+section)
+    for agent in config.get('efforts',{}):
+        if agent not in config.get('models',{}):
+            raise ValueError('effort requires an explicit model')
+    if command == 'doctor':
+        return
+    profiles,_=routing_config(config)
+    usage_policy=usage.policy(config)
+    if any(name not in profiles for names in usage_policy['alternatives'].values() for name in names):
+        raise ValueError('unknown usage alternative profile')
+
+
+def main():
+    args=parser().parse_args()
+    try:
+        home = (args.home or Path.home()).expanduser().resolve()
+        state=home/".config/orca-orchestration-kit"
+        if args.home and home not in state.resolve().parents:
+            raise ValueError("state directory escapes --home")
+        config=load_object(state/"config.json")
+        validate_config(config,args.command)
+        result=run_command(args,config,home,state)
         if args.command=='usage' and not args.json:
             print('사용량: '+str(result.get('status',result.get('source','profile summary'))))
             if 'reason' in result:print(result['reason'])
@@ -750,14 +1022,16 @@ def main():
             print('초기 환경 확인: '+result['agent'])
             for key,value in result['checks'].items():print('  '+key+': '+str(value))
             print('프로필: '+json.dumps(result['profiles'],ensure_ascii=False))
+            for name,row in result['profile_details'].items():
+                print('  ',name,row['status'],row['verification'],row['catalog']['status'],row['usage']['state'])
             print(result['authentication'])
             print('다음 단계:')
             for step in result['next_steps']:print('  - '+step)
             print('Orca의 새 대화에 붙여 넣을 요청:\n'+result['prompt'])
         else:
             print(json.dumps(result,ensure_ascii=False,indent=2))
-        return 0
-    except (ValueError,OSError) as exc:
+        return 1 if result.get("conflicts") else 0
+    except (ValueError,OSError,TimeoutError) as exc:
         print(str(exc),file=sys.stderr)
         return 1
 

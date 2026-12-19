@@ -577,11 +577,10 @@ class UsageV1Tests(unittest.TestCase):
         self.assertIn('quota reserve protected', blocked['reason'])
         self.assertEqual(blocked['reason'], blocked['usage_reason'])
 
-    def test_usage_dual_copy_parity(self):
-        self.assertEqual(
-            (REPO_ROOT / 'usage.py').read_bytes(),
-            (REPO_ROOT / 'skills/orca-team/scripts/usage.py').read_bytes(),
-        )
+    def test_usage_has_one_runtime_implementation(self):
+        import kit
+        self.assertIs(usage, kit.usage)
+        self.assertEqual(Path(usage.__file__).resolve(), REPO_ROOT / "skills/orca-team/scripts/usage.py")
 
 
 if __name__ == '__main__':

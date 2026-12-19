@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import subprocess
 import sys
@@ -6,8 +5,10 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-spec=importlib.util.spec_from_file_location('kit',Path(__file__).resolve().parents[1]/'kit.py')
-kit=importlib.util.module_from_spec(spec);spec.loader.exec_module(kit)
+import kit
+
+ROOT = Path(__file__).resolve().parents[1]
+
 
 class Tests(unittest.TestCase):
     def test_max_workers_configuration(self):
@@ -64,7 +65,7 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):kit.install(source,{'x':dest},root/'state')
 
     def test_context_reference_packaging_lifecycle(self):
-        source = Path(kit.__file__).resolve().parent/'skills'/kit.NAME
+        source = ROOT/'skills'/kit.NAME
         references = [Path('references/context-management.md'), Path('references/entire.md')]
         originals = {relative: (source/relative).read_bytes() for relative in references}
         with tempfile.TemporaryDirectory(prefix='orca context 한글 ') as directory:

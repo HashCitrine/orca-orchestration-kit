@@ -86,16 +86,21 @@ class CandidateTests(unittest.TestCase):
 
     def test_cli_modes_and_installed_script_parity(self):
         from test_kit import kit
-        root=Path(kit.__file__).parent
-        for name in ['kit.py','usage.py']:
-            self.assertEqual((root/name).read_bytes(),(root/'skills/orca-team/scripts'/name).read_bytes())
+        root=Path(__file__).resolve().parents[1]
         home=self.state/'home'
         cmd=[sys.executable,str(root/'kit.py'),'route','--home',str(home),'--task-type','design']
         before=list(self.state.rglob('*'))
         result=subprocess.run(cmd+['--candidates'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(len(json.loads(result.stdout)['candidates']),10)
+        rows=json.loads(result.stdout)['candidates']
+        self.assertEqual([r['profile'] for r in rows], kit.candidate_names({},'design'))
         self.assertEqual(before,list(self.state.rglob('*')))
+        subprocess.run([sys.executable,str(root/'kit.py'),'install','--home',str(home),'--agent','codex'],
+                       check=True,capture_output=True,cwd=self.state)
+        entry=home/'.codex/skills/orca-team/scripts/kit.py'
+        installed=subprocess.run([sys.executable,str(entry),*cmd[2:],'--candidates'],cwd=self.state,
+                                 capture_output=True,text=True,check=True)
+        self.assertEqual(json.loads(result.stdout),json.loads(installed.stdout))
         for flags in [['--candidates','--profile','deep'],['--select-profile','claude-opus'],['--selection-reason','alone']]:
             self.assertNotEqual(subprocess.run(cmd+flags,capture_output=True).returncode,0)
 

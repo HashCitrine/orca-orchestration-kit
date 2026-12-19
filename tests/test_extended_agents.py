@@ -51,13 +51,13 @@ class ExtendedAgentTests(unittest.TestCase):
         from test_kit import kit
         root = Path(self.tmp.name)
         with patch.dict(kit.os.environ, {}, clear=True):
-            roots = kit.roots(root, {})
+            roots = kit.roots(root, {}, env=kit.os.environ)
         self.assertEqual(roots['opencode'], root/'.config/opencode/skills')
         self.assertEqual(roots['pi'], root/'.pi/agent/skills')
         self.assertEqual(roots['omp'], root/'.agents/skills')
         with patch.dict(kit.os.environ, {'XDG_CONFIG_HOME': str(root/'xdg'),
                                          'PI_CODING_AGENT_DIR': str(root/'pi-home')}, clear=True):
-            roots = kit.roots(root, {})
+            roots = kit.roots(root, {}, env=kit.os.environ)
         self.assertEqual(roots['opencode'], root/'xdg/opencode/skills')
         self.assertEqual(roots['pi'], root/'pi-home/skills')
         self.assertEqual(roots['omp'], root/'.agents/skills')
