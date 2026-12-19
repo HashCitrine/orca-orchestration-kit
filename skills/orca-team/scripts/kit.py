@@ -396,7 +396,7 @@ def _verification_reason(p, evidence, config, catalog):
     return None
 
 
-def _resolve_explicit(profiles, baseline, profile, agent, model, effort):
+def _resolve_explicit(profiles, baseline, profile, agent, model, effort, config, evidence, catalog):
     """Resolve the requested model before applying effort. Keep that model's quota policy."""
     selected = profile or baseline
     p = profiles[selected]
@@ -415,7 +415,9 @@ def _resolve_explicit(profiles, baseline, profile, agent, model, effort):
                                       pair[0] != selected))
         selected,p = matches[0]
         if not effort and p["agent"] in ("pi","omp") and profiles[baseline]["effort"] in ("low","medium","high"):
-            effort = profiles[baseline]["effort"]
+            candidate = {**p,"effort":profiles[baseline]["effort"]}
+            if not _verification_reason(candidate,evidence,config,catalog):
+                effort = candidate["effort"]
     if effort:
         if p["effort_mode"]=="none":
             return None,None
@@ -500,7 +502,7 @@ def route_base(config, state, task_type, complexity="normal", profile=None, mode
         if not choices:
             return _blocked("no approved compatible profile for agent: "+agent,True)
     elif explicit:
-        name,p = _resolve_explicit(profiles,baseline,profile,agent,model,effort)
+        name,p = _resolve_explicit(profiles,baseline,profile,agent,model,effort,config,evidence,catalog)
         if p is None:
             return _blocked("no compatible profile for the requested model or effort",True)
         choices = [(name,p)]
@@ -541,6 +543,9 @@ def route(config, state, task_type, complexity="normal", profile=None, model=Non
           effort=None, agent=None, prior=None, failure=None, settled=False, implementation_agent=None):
     base = route_base(config,state,task_type,complexity,profile,model,effort,agent,
                       prior,failure,settled,implementation_agent)
+    if prior is not None:
+        # A settled quality upgrade cannot be redirected back to the original model by quota policy.
+        return usage.select(base,config,state,task_type,lambda _: _blocked("no substitution on upgrade"))
     other_names = base.pop("eligible_alternatives",None)
     tool_request = agent is not None and profile is None and model is None
     def alternative(name):
@@ -618,6 +623,8 @@ def profile_details(name, p, state, config):
     gate = quota_gate(config,state,p)
     if limits["state"] == "protected":
         status,reason = "protected","한도 보호 중입니다. 재설정 시각을 확인하세요."
+    elif discovery["status"]=="not_installed":
+        status,reason = "not_installed","Orca에서 도구 설치와 로컬 연결을 확인하세요."
     elif model_catalog.exclusion(discovery):
         status,reason = discovery["status"],"모델이나 effort가 현재 목록에 없습니다. 같은 도구의 다른 후보를 확인하세요."
     elif gate:
@@ -730,7 +737,7 @@ def setup(home, config, state, agent, effort=None, profile=None):
     elif "ready" in candidates.values():
         steps.insert(0,"사용 가능한 프로필을 먼저 사용하세요. 나머지는 선택 사항입니다.")
     for name,row in details.items():
-        if row["status"] in ("protected","quota_unknown","missing","unsupported_effort"):
+        if row["status"] in ("protected","quota_unknown","missing","unsupported_effort","not_installed"):
             steps.append(name+" — "+row["reason"])
         elif "bootstrap_args" in row:
             steps.append(name+" — 읽기 전용 시험 후 verify_args로 성공한 Dispatch를 등록하세요.")
@@ -915,19 +922,23 @@ def route_command(args,config,state):
 
 def review_independence(row,args):
     model = row["catalog"].get("resolved_model") or row["model"]
-    provider = None
+    if row.get("effort_mode")=="embedded" and model == row["model"]:
+        model = model.removesuffix("-"+row["effort"])
+    providers = {"claude":"anthropic","codex":"openai","grok":"xai"}
+    provider = providers.get(row["agent"])
     if row["agent"] in ("omp","opencode","pi") and "/" in model:
         provider,model = model.split("/",1)
-    elif row["agent"]=="claude":
-        provider = "anthropic"
-        model = row["catalog"].get("resolved_model")
-    elif row["agent"]=="codex":
-        provider = "openai"
+    elif row["agent"]=="claude" and model in ("sonnet","opus","fable","haiku"):
+        model = None
     implementation = args.implementation_model
-    other_provider = args.implementation_provider
+    other_provider = args.implementation_provider or providers.get(args.implementation_agent)
     if implementation and "/" in implementation:
         prefix,implementation = implementation.split("/",1)
-        other_provider = other_provider or prefix
+        other_provider = args.implementation_provider or prefix
+    if args.implementation_agent=="claude" and implementation in ("sonnet","opus","fable","haiku"):
+        implementation = None
+    if args.implementation_agent=="agy" and implementation == row.get("model"):
+        implementation = model
     def distinct(left,right):
         return left!=right if left and right else None
     return {"tool":distinct(row["agent"],args.implementation_agent),
@@ -993,6 +1004,10 @@ def validate_config(config,command):
 
 
 def main():
+    # Redirected JSON and Korean paths must be portable across Windows code pages.
+    for stream in (sys.stdout,sys.stderr):
+        if hasattr(stream,"reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args=parser().parse_args()
     try:
         home = (args.home or Path.home()).expanduser().resolve()

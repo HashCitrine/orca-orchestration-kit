@@ -116,3 +116,61 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(result["status"],"blocked")
         result=kit.route({},self.state,"implementation",prior=prior,settled=True,failure="quality",agent="claude")
         self.assertEqual(result["status"],"blocked")
+
+    def test_omp_default_effort_survives_unverified_or_unsupported_task_effort(self):
+        p={"agent":"omp","model":"demo/verified","effort":"high","effort_mode":"flag"}
+        config={"profiles":{"worker":p}}
+        record=self.evidence[kit.profile_key(self.profiles["standard"])]
+        self.evidence[kit.profile_key(p)]=record
+        self.save()
+        def choose(**extra):
+            return kit.route(config,self.state,"implementation",agent="omp",model=p["model"],**extra)
+        self.assertEqual(choose()["effort"],"high")
+        self.assertEqual(choose(effort="medium")["status"],"blocked")
+        self.evidence[kit.profile_key(dict(p,effort="medium"))]=record
+        self.save()
+        self.assertEqual(choose()["effort"],"medium")
+        self.cache({"omp":observed({"id":p["model"],"efforts":["high"]})})
+        self.assertEqual(choose()["effort"],"high")
+        self.assertEqual(choose(effort="medium")["status"],"blocked")
+
+    def test_empty_efforts_and_uninstalled_are_not_approval(self):
+        p=self.profiles["standard"]
+        for known,expected in ((True,"unsupported_effort"),(False,"available")):
+            row=catalog._orca_models({"models":[{"id":p["model"],"efforts":[],"effortsKnown":known}]})[0]
+            self.assertEqual(catalog.lookup({"codex":observed(row)},p)["status"],expected)
+        self.assertEqual(catalog._model("m",[])["efforts"],[])
+        self.assertNotIn("efforts",catalog._model("m",None))
+        agy=dict(observed({"id":"gemini-4-neon-high"}),orca_installed=False,checked_at=time.time())
+        self.cache({"agy":agy})
+        result=kit.route({},self.state,"review",profile="gemini-neon")
+        self.assertEqual(result["status"],"blocked")
+        self.assertEqual(kit.catalog_status(self.state,self.profiles["gemini-neon"])["status"],"not_installed")
+        agy["checked_at"] -= catalog.CACHE_SECONDS+10
+        self.assertEqual(catalog.lookup({"agy":agy},self.profiles["gemini-neon"])["status"],"stale")
+
+    def test_workspace_scoped_catalog_is_not_used_outside_workspace(self):
+        cache=observed({"id":"other"})
+        cache["sources"][0].update(workspace_specific=True,workspace="different")
+        self.cache({"codex":cache})
+        self.assertEqual(kit.catalog_status(self.state,self.profiles["standard"])["status"],"workspace_changed")
+        self.assertEqual(kit.route({},self.state,"implementation")["status"],"ready")
+
+    def test_upgrade_cannot_switch_back_to_low_effort_on_quota(self):
+        policy={"usage":{"alternatives":{"simple":["light"]}}}
+        kit.usage.observe(self.state,"codex","a","codex",3,300,time.time()+300)
+        kit.usage.observe(self.state,"agy","b","Gemini Models",99,300,time.time()+300)
+        prior=kit.route(policy,self.state,"simple")
+        result=kit.route(policy,self.state,"simple",prior=prior,failure="quality",settled=True)
+        self.assertEqual(result["status"],"blocked")
+        self.assertEqual(result["launch_args"],[])
+
+    def test_distinct_tool_can_still_be_same_model(self):
+        row={**self.profiles["gemini-neon"],"catalog":{}}
+        args=kit.parser().parse_args(["route","--task-type","review","--implementation-agent","omp",
+                                       "--implementation-model","google/gemini-4-neon"])
+        self.assertFalse(kit.review_independence(row,args)["model"])
+        row={**self.profiles["claude-sonnet"],"catalog":{}}
+        args.implementation_agent="claude"
+        args.implementation_model=None
+        self.assertFalse(kit.review_independence(row,args)["provider"])

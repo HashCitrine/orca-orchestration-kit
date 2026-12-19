@@ -14,7 +14,7 @@ python3 scripts/kit.py setup --agent agy --json
 
 - `doctor`는 CLI 존재와 도움말, Orca 런타임 연결, 조정자 터미널 연결, Claude 권한 확인 상태를 보고한다. `coordinator_terminal=unknown`이면 현재 Run을 만들 수 있는지 Orca에서 확인한다. 같은 경로의 여러 공간 중 하나를 임의로 고르지 않는다.
 - `models refresh`는 로컬 Orca의 설치·모델 목록을 조회한다. agy와 OMP는 각각 `agy models`, `omp models --json --no-extensions`도 대조한다. `models list`와 `route`는 저장된 목록만 읽는다. 설치된 도구라도 계정·작업 공간에 따라 지원 목록이 다를 수 있다.
-- `model-catalog.json`에는 출처, 조회 시각, 모델 ID, effort와 관측된 별칭 해석만 저장한다. 24시간 이내의 유효한 목록에서 `missing` 또는 `unsupported_effort`가 확인되면 해당 조합을 차단한다. `unknown`, `discovery_failed`, `stale`는 부재의 증거로 쓰지 않는다. 현재 CLI가 없으면 검증된 조합으로 처리하지 않는다.
+- `model-catalog.json`에는 출처, 조회 시각, 모델 ID, effort와 관측된 별칭 해석만 저장한다. 24시간 이내의 유효한 목록에서 `missing` 또는 `unsupported_effort`가 확인되면 해당 조합을 차단한다. `unknown`, `discovery_failed`, `stale`는 부재의 증거로 쓰지 않는다. 작업 공간에 종속된 목록은 조회한 공간에서만 적용한다. `workspace_changed`이면 그 공간에서 다시 조회한다. 최신 Orca 설치 목록의 `not_installed`는 해당 도구로 실행할 수 없다는 뜻이다.
 - `setup`의 `profiles`는 호환용 ready/blocked 요약이다. `profile_details`에서 `verification`, `catalog`, `usage`, `status`를 따로 읽는다. 보호 중인 검증에는 재설정 시각을 안내한다. 모델이 없으면 같은 도구의 승인 후보부터 검토한다. 도구·모델을 직접 지정한 사용자에게는 변경이 필요한 이유를 알린다.
 
 ## 2. 검증 기록 등록
@@ -39,8 +39,9 @@ python3 scripts/kit.py route --task-type review --select-profile gemini-neon --s
 
 - `simple`, `implementation`, `test`, `design`, `debug`, `review`를 지원한다. `--complexity complex`는 검토 외의 기본 경로로 `deep`을 사용한다. 직접 선택이 없는 기본 경로에서 최신 목록이 모델·effort 부재를 확인하면 그 작업의 승인 후보 중 검증·한도·effort 조건을 통과한 조합을 선택한다. 일반적인 검증 누락에서는 프로필의 명시적 `fallback`만 따라간다.
 - 사용자 요청이 `--agent`뿐이면 그 도구의 승인된 후보 안에서 결정한다. 명시한 모델·프로필은 자동으로 바꾸지 않는다. 같은 모델의 effort를 바꿔도 해당 한도 그룹을 유지한다. 미검증·충돌·보호 상태라면 `blocked`로 중단한다.
-- 조정자가 `--select-profile`을 쓸 때는 `--selection-reason`을 함께 전달한다. `verified_efforts`는 검증된 자동 선택 범위이며 기본 effort의 `verification_status`와 다를 수 있다. 자동 및 조정자 선택은 low, medium, high까지만 허용한다. 도구 간 effort를 성능 순위로 해석하지 않는다.
+- 조정자가 `--select-profile`을 쓸 때는 `--selection-reason`을 함께 전달한다. `verified_efforts`는 검증된 자동 선택 범위이며 기본 effort의 `verification_status`와 다를 수 있다. 자동 및 조정자 선택은 low, medium, high까지만 허용한다. 사용자가 높은 effort를 직접 지정한 경우 이미 검증된 조합만 사용할 수 있고, 보호 한도를 피하려고 같은 높은 effort로 자동 이동하지 않는다. 도구 간 effort를 성능 순위로 해석하지 않는다.
 - 배정 직전 사용량을 갱신한다. 기본 보호 구간은 5% 이하, 절약 구간은 20% 이하다. 여유를 이유로 바꿀 때는 겹치지 않는 별도 한도에서 충분한 잔여량이 확인되어야 한다. 필수 그룹이 있는 `require_quota`는 일반 임계값을 꺼도 자동 선택 시 적용한다. 사용량 미확인은 여유가 아니다.
+- 기존 단일 경로의 한도 대체는 `usage.alternatives`로 지정한다. 상향 시에는 이 목록을 적용하지 않는다.
 - 검토에 `--implementation-agent`를 전달한다. `review_independence`는 도구 기준이다. 관찰한 `--implementation-model`, `--implementation-provider`가 있으면 `independence`의 도구·모델·공급자를 함께 본다. false는 중복, null은 미확인이다. 별칭은 공급자 응답이나 실제 세션 관측값과 구분한다.
 - `ready`의 `launch_args` 배열을 인자 단위로 전달한다. 셸 문자열로 재조합하지 않는다. `blocked`이면 `reason`, `rejected`, `excluded_reasons`, `usage_reason`을 확인한다. 모델이 바뀌면 새 작업자를 시작한다.
 

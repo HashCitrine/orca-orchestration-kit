@@ -1,13 +1,20 @@
 """Explicit local discovery. Routes only consult the saved, sanitized snapshot."""
 
 from datetime import datetime, timezone
+import hashlib
 import json
+import os
 import subprocess
 import time
 
 
 CACHE_SECONDS = 24 * 3600
 FILE = "model-catalog.json"
+
+
+def workspace_key():
+    key = os.environ.get("ORCA_WORKTREE_ID") or os.environ.get("ORCA_WORKSPACE_ID") or os.getcwd()
+    return hashlib.sha256(os.fsencode(key)).hexdigest()
 
 
 def _id(value):
@@ -22,7 +29,7 @@ def _model(identifier, efforts, resolved=None):
     result = {"id": identifier}
     if _id(resolved):
         result["resolved_model"] = resolved
-    if efforts:
+    if efforts is not None:
         if not isinstance(efforts, list) or not all(map(_id, efforts)):
             raise ValueError("invalid effort list")
         result["efforts"] = list(dict.fromkeys(efforts))
@@ -32,7 +39,9 @@ def _model(identifier, efforts, resolved=None):
 def _orca_models(data):
     rows = []
     for row in data["models"]:
-        efforts = [e["value"] for e in row.get("efforts", [])] if row.get("effortsKnown") is not False else []
+        efforts = None
+        if row.get("effortsKnown") is not False and (row.get("efforts") or row.get("effortsKnown") is True):
+            efforts = [e["value"] for e in row["efforts"]]
         rows.append(_model(row["id"], efforts, row.get("resolvedModel")))
     return rows
 
@@ -55,8 +64,6 @@ def discover(config, agents, read, agent_ids):
     """Return only model and effort metadata. Never cache raw CLI output or stderr."""
     try:
         installed = {row["id"] for row in read(config, "agent", "installed")["result"]["agents"]}
-        if not installed:
-            installed = None
     except DISCOVERY_ERRORS:
         installed = None
     results = {}
@@ -64,6 +71,7 @@ def discover(config, agents, read, agent_ids):
         remote_id = agent_ids.get(agent, agent)
         item = results[agent] = {
             "observed_at": datetime.now(timezone.utc).isoformat(),
+            "checked_at": time.time(),
             "orca_installed": remote_id in installed if installed is not None else None,
             "sources": [],
         }
@@ -82,6 +90,7 @@ def discover(config, agents, read, agent_ids):
                         status="ok" if data.get("origin") == "probe" else "unconfirmed",
                         fetched_at=stamp / 1000, models=rows,
                         workspace_specific=data.get("modelsDifferByWorkspace") is True,
+                        workspace=workspace_key(),
                     )
             except DISCOVERY_ERRORS:
                 pass
@@ -91,7 +100,8 @@ def discover(config, agents, read, agent_ids):
             try:
                 rows = _cli_models(agent, config.get("executables", {}).get(agent, agent))
                 if rows:
-                    source.update(status="ok", fetched_at=time.time(), models=rows)
+                    source.update(status="ok", fetched_at=time.time(), models=rows,
+                                  workspace_specific=True, workspace=workspace_key())
             except DISCOVERY_ERRORS:
                 pass
     return results
@@ -117,8 +127,14 @@ def lookup(catalog, profile, now=None):
     agent = profile["agent"]
     item = catalog.get(agent, {})
     result = {"status": "unknown"}
+    if item.get("orca_installed") is False:
+        fresh = 0 <= now - item.get("checked_at",0) <= CACHE_SECONDS
+        return {"status":"not_installed" if fresh else "stale"}
     applicable = []
     for source in item.get("sources", []):
+        if source.get("workspace_specific") and source.get("workspace") != workspace_key():
+            result["status"] = "workspace_changed"
+            continue
         if source.get("status") != "ok":
             continue
         if not 0 <= now - source["fetched_at"] <= CACHE_SECONDS:
@@ -150,6 +166,7 @@ def lookup(catalog, profile, now=None):
 
 def exclusion(info):
     return {
+        "not_installed": "agent not installed in the local Orca runtime",
         "missing": "model missing from a fresh local catalog",
         "unsupported_effort": "effort unsupported by a fresh local catalog",
     }.get(info["status"])
