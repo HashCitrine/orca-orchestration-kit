@@ -61,3 +61,55 @@ class InstallerReviewTests(Base):
         with self.assertRaises(ValueError):
             self.install()
         self.assertEqual(victim.read_bytes(), b"mine")
+
+    def test_v0_root_alias_and_same_content_duplicates_migrate(self):
+        dest = self.dest["codex"]
+        dest.mkdir(parents=True)
+        alias = self.root / "account-skills"
+        alias.symlink_to(dest, target_is_directory=True)
+        old = self.target("codex")
+        old.parent.mkdir()
+        old.write_bytes(b"old")
+        self.state.mkdir()
+        data = {str(alias / "orca-team" / "SKILL.md"): sha(b"old")}
+        path = self.state / "manifest.json"
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.install(update=True, dry_run=True)["conflicts"], [])
+        data[str(old)] = sha(b"other")
+        path.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):
+            self.install(update=True)
+        data[str(old)] = sha(b"old")
+        path.write_text(json.dumps(data))
+        self.install(update=True)
+        self.assertEqual(old.read_bytes(), b"v1")
+        self.assertEqual(self.manifest()["files"][str(old)]["agents"], ["codex"])
+        self.assertNotIn(str(alias / "orca-team" / "SKILL.md"), self.manifest()["files"])
+
+    def test_v0_moved_root_is_deferred_on_default_update(self):
+        self.state.mkdir()
+        old = self.root / "old" / "orca-team/SKILL.md"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"keep")
+        (self.state / "manifest.json").write_text(json.dumps({str(old): sha(b"keep")}))
+        for _ in range(2):
+            result = self.install(update=True)
+            self.assertEqual(result["removed"], [])
+            self.assertEqual(result["deferred"], [str(old)])
+            self.assertEqual(old.read_bytes(), b"keep")
+            self.assertIn(str(old), self.manifest()["files"])
+
+    def test_edit_while_staging_preserved(self):
+        self.install(agents=["omp"])
+        self.write_source({"SKILL.md": "new"})
+        target = self.target("omp")
+        original = installer._stage
+
+        def stage(tmp, data, mode):
+            original(tmp, data, mode)
+            if data == b"new":
+                target.write_bytes(b"keep concurrent change")
+
+        with patch.object(installer, "_stage", stage), self.assertRaises((ValueError, OSError)):
+            self.install(update=True)
+        self.assertEqual(target.read_bytes(), b"keep concurrent change")

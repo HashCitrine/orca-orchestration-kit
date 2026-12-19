@@ -51,7 +51,7 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def _replace_with_retry(src, dst):
+def replace_with_retry(src, dst):
     attempts = 20 if os.name == 'nt' else 1
     for idx in range(attempts):
         try:
@@ -94,7 +94,7 @@ def atomic_json(path, value, *, ensure_ascii=False, mode=None):
                 pass
         if mode is not None and os.name == 'posix':
             os.chmod(tmp_name, mode & 0o777)
-        _replace_with_retry(tmp_name, target)
+        replace_with_retry(tmp_name, target)
     except BaseException:
         try:
             os.unlink(tmp_name)

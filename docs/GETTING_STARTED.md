@@ -96,7 +96,7 @@ python3 kit.py route --task-type implementation --agent codex
 ### 업데이트·제거
 
 1. 이전 버전의 Git 커밋, `~/.config/orca-orchestration-kit/`과 관리 중인 스킬 디렉터리를 개인 백업에 보관하세요. 사용자 편집 파일은 별도로 비교합니다.
-2. 저장소에서 `git pull --ff-only` 후 `python3 kit.py update --dry-run`을 실행합니다. `created`, `updated`, `removed`, `missing`, `skipped_agents`, `conflicts`를 확인합니다. 충돌이 있으면 변경 없이 종료 코드 1을 반환합니다.
+2. 저장소에서 `git pull --ff-only` 후 `python3 kit.py update --dry-run`을 실행합니다. `created`, `updated`, `removed`, `missing`, `skipped_agents`, `deferred`, `conflicts`를 확인합니다. 경로 설정이 바뀌어 기존 파일의 소유자를 확정할 수 없으면 `deferred`에 표시하고 보존합니다. 충돌이 있으면 변경 없이 종료 코드 1을 반환합니다.
 3. `python3 kit.py update`로 설치된 관리 대상만 갱신합니다. 명시한 도구의 누락 파일까지 복원하려면 `python3 kit.py update --agent claude`처럼 실행합니다. 제거는 `uninstall --agent claude`입니다. 전체 제거는 `uninstall`입니다.
 4. 일반적인 쓰기 실패 시 원상 복구를 시도합니다. 강제 종료로 manifest에 `next`가 남았다면 원인 해소 후 **같은 버전의 같은 명령**을 다시 실행하세요. 충돌이나 복구 오류가 남으면 수정 파일을 보관하고 잔여 기록을 비교합니다. manifest만 지우지 마세요.
 5. 구버전 복귀 시 모든 쓰기 작업을 종료합니다. 새 설치본을 v1의 `uninstall --dry-run`으로 점검하고 대상에 한해 제거한 뒤, 백업한 관리 파일과 해당 시점의 manifest를 함께 복원합니다. 부분 제거 후 다른 도구의 최신 기록을 옛 manifest로 덮어쓰지 마세요. 이전 설치기는 v1 manifest를 해석할 수 없습니다.

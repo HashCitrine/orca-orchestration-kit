@@ -38,6 +38,11 @@ import secrets
 import stat
 from pathlib import Path
 
+if __package__:
+    from . import usage
+else:
+    import usage
+
 NAME = 'orca-team'
 MANIFEST = 'manifest.json'
 VERSION = 1
@@ -68,7 +73,7 @@ _PREFIX = {
 
 
 def _publish(tmp, path):
-    os.replace(tmp, path)
+    usage.replace_with_retry(tmp, path)
 
 
 def _unlink(path):
@@ -79,7 +84,7 @@ def _write_manifest(path, data):
     tmp = Path(path).with_name('.manifest.' + secrets.token_hex(6) + '.tmp')
     try:
         _stage(tmp, data, 0o600)
-        os.replace(tmp, path)
+        usage.replace_with_retry(tmp, path)
     except BaseException:
         _silent_unlink(tmp)
         raise
@@ -89,7 +94,7 @@ def _restore(path, data, mode):
     tmp = Path(path).with_name('.' + Path(path).name + '.orca-' + secrets.token_hex(6) + '.tmp')
     try:
         _stage(tmp, data, mode)
-        os.replace(tmp, path)
+        usage.replace_with_retry(tmp, path)
     except BaseException:
         _silent_unlink(tmp)
         raise
@@ -371,14 +376,25 @@ def _normalise(entries, lexical, real):
     result = {}
     for key, entry in entries.items():
         owners, canon = set(entry['agents']), key
-        for agent in real:
-            for base in (lexical[agent], real[agent]):
-                if _under(key, base):
-                    canon = str(real[agent] / Path(*Path(key).parts[len(base.parts) :]))
-                    if entry.get('v0'):
+        # Resolve only the skills root. Never follow links inside orca-team.
+        path = Path(key)
+        for parent in path.parents:
+            if parent.name != NAME:
+                continue
+            root = parent.parent
+            resolved = root.resolve()
+            for agent, target in real.items():
+                if root == lexical[agent] or resolved == target:
+                    canon = str(target / path.relative_to(root))
+                    if entry.get("v0"):
                         owners.add(agent)
+            if resolved in real.values():
+                break
         if canon in result:
-            raise ValueError('invalid manifest: two records resolve to ' + canon)
+            other = result[canon]
+            if other["sha"] != entry["sha"] or other.get("next") or entry.get("next"):
+                raise ValueError("conflicting manifest records resolve to " + canon)
+            owners.update(other["agents"])
         result[canon] = dict(entry, agents=owners)
     return result
 
@@ -397,7 +413,11 @@ def _plan(files, real, entries, selected, remove, update):
         targets = list(selected or real)
     elif update and not explicit:
         installed = {
-            o for key, e in entries.items() if os.path.lexists(key) for o in e['agents'] if o in known
+            o
+            for key, e in entries.items()
+            if os.path.lexists(key)
+            for o in e['agents']
+            if o in known and _under(key, real[o])
         }
         targets = [a for a in real if a in installed]
     else:
@@ -432,6 +452,7 @@ def _plan(files, real, entries, selected, remove, update):
         'unchanged': [],
         'missing': [],
         'forgotten': [],
+        'deferred': [],
         'targets': targets,
         'skipped_agents': [a for a in real if a not in scope],
     }
@@ -449,6 +470,12 @@ def _plan(files, real, entries, selected, remove, update):
         keep = owners - in_scope
         new_owners = keep | add
         boundary = item['boundary'] if item else _boundary(key, real)
+
+        if skipped_default and entry and not item and (not owners or boundary is None):
+            # A changed configuration can make the old owner impossible to identify.
+            plan["deferred"].append(key)
+            plan["entries"][key] = entry
+            continue
 
         if item:  # the file must exist with the new content
             problem = _problem(key, boundary)
@@ -542,6 +569,7 @@ def _summary(plan, remove, update, dry_run):
         'removed': sorted(plan['removed']),
         'unchanged': sorted(plan['unchanged']),
         'missing': sorted(plan['missing']),
+        'deferred': sorted(plan['deferred']),
         'forgotten': sorted(plan['forgotten']),
         'conflicts': list(plan['conflicts']),
         'managed_files': len(plan['entries']),
