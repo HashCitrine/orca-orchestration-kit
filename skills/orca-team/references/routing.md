@@ -27,6 +27,8 @@ python3 scripts/kit.py setup --agent agy --json
 python3 scripts/kit.py verify-profile --profile gemini-neon --dispatch "$DISPATCH_ID" --observation-id "$OBSERVATION_ID"
 ```
 
+Orca가 작업 시작 시각을 초 단위로 보고하므로 `setup`이 `bootstrap_args`를 제공할 때는 관찰 시각 다음 초까지 최대 1초 기다린다. 관찰보다 먼저 시작한 작업은 검증에 사용할 수 없다.
+
 `setup-observations.json`은 도구별 최근 64개 관찰을 보관한다. ID 생략 시 시작 시각 이전의 가장 최근 관찰을 찾고, 해당 이력이 없으면 이전 형식의 `setup-observation.json`도 읽는다. 실행 파일 경로·크기·수정 시각과 로컬 성공 영수증이 일치해야 한다. 등록은 실제 완료 시각부터 7일간 유효하다. 같은 영수증으로 연장할 수 없다. 실행 파일 또는 확인 가능한 별칭 매핑이 바뀌면 다시 검증한다. 등록 후에도 메시지 처리와 세션 회수가 필요하다.
 
 ## 3. 작업별 후보 선택

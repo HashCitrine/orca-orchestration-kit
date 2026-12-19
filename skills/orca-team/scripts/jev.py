@@ -103,6 +103,15 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def close_http_error(error):
+    # Python 3.9 can construct an HTTPError without a response stream.
+    if error.fp is not None:
+        try:
+            error.close()
+        except (OSError, http.client.HTTPException):
+            pass
+
+
 def http_error_category(code):
     if 500 <= code < 600:
         return "server_error"
@@ -121,6 +130,7 @@ def evaluate(payload):
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
             result = json.load(response)
     except urllib.error.HTTPError as error:
+        close_http_error(error)
         category = http_error_category(error.code)
         raise JevError(f"{category}: HTTP {error.code}; no automatic retry") from None
     except (socket.timeout, TimeoutError):

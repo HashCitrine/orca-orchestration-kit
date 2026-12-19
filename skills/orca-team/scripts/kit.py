@@ -13,13 +13,14 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 
 if __package__:
-    from . import installer, model_catalog, usage
+    from . import decision_models, installer, model_catalog, usage
 else:
-    import installer, model_catalog, usage
+    import decision_models, installer, model_catalog, usage
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 NAME = 'orca-team'
 AGENTS = ('codex', 'claude', 'agy', 'grok', 'opencode', 'pi', 'omp')
@@ -955,6 +956,9 @@ def setup(home, config, state, agent, effort=None, profile=None):
     claude = claude_readiness(home) if agent == "claude" else None
     needs_claude = claude and claude["status"] == "needs_claude_setup"
     key = observe_setup(state, agent, tool_identity(agent, config))
+    # Orca's local worker.createdAt is rounded down to seconds. A verification
+    # launch must be demonstrably later than the full-precision observation.
+    earliest_start = int(time.time()) + 1
     details = {}
     for name, p in profiles.items():
         if p["agent"] != agent or (profile and name != profile):
@@ -1021,6 +1025,10 @@ def setup(home, config, state, agent, effort=None, profile=None):
             steps.append(name + " — " + row["reason"])
         elif "bootstrap_args" in row:
             steps.append(name + " — 읽기 전용 시험 후 verify_args로 성공한 Dispatch를 등록하세요.")
+    if any("bootstrap_args" in row for row in details.values()):
+        remaining = earliest_start - time.time()
+        if 0 < remaining <= 1:
+            time.sleep(remaining)
     return {
         "agent": agent,
         "checks": checks,
@@ -1367,13 +1375,7 @@ def validate_config(config, command):
         'decision',
     }:
         raise ValueError('unsupported configuration keys')
-    decision = config.get('decision', {})
-    if (
-        not isinstance(decision, dict)
-        or set(decision) - {'provider'}
-        or decision.get('provider', 'auto') not in ('auto', 'auto-openai', 'jev', 'openai', 'none')
-    ):
-        raise ValueError('decision.provider must be auto, auto-openai, jev, openai, or none')
+    decision_models.validate(config.get('decision', {}))
     max_workers = config.get('max_workers')
     if max_workers is not None and (type(max_workers) is not int or max_workers < 1):
         raise ValueError('max_workers must be null (automatic) or a positive integer')
