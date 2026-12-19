@@ -298,6 +298,7 @@ def route_candidates(config, state, task_type, complexity='normal', implementati
     for name in candidate_names(config,task_type,complexity):
         p=profiles[name]
         checked=route_base(config,state,task_type,complexity,profile=name,implementation_agent=implementation_agent)
+        detail=profile_details(name,p,state,config)
         quota=usage.status(state,p,config)
         reasons=[r['reason'] for r in checked.get('rejected',[])]
         if not automatic_effort_ok(p):reasons.append('automatic effort exceeds high')
@@ -305,7 +306,7 @@ def route_candidates(config, state, task_type, complexity='normal', implementati
         gate=quota_gate(config,state,p)
         if gate:reasons.append(gate)
         rows.append({'profile':name,**p,'verified_efforts':verified_efforts(config,state,p),'status':'blocked' if reasons else checked['status'],
-                     'verification_status':checked['status'],'usage':quota,'excluded_reasons':reasons,
+                     'verification_status':'ready' if detail['verification']=='verified' else 'blocked','verification':detail['verification'],'catalog':detail['catalog'],'usage':quota,'excluded_reasons':reasons,
                      'review_independence': None if task_type!='review' or implementation_agent is None else p['agent']!=implementation_agent})
     return {'task_type':task_type,'complexity':complexity,'baseline_profile':rows[0]['profile'],'candidates':rows}
 
@@ -351,14 +352,16 @@ def automatic_effort_ok(p):
 
 
 def verified_efforts(config, state, p):
-    efforts=['default'] if p['effort_mode']=='none' else (['low','medium','high'] if p['effort_mode']=='flag' else [p['effort']])
-    evidence=read_json(state/'model-evidence.json',{});identity=tool_identity(p['agent'],config);now=datetime.now(timezone.utc)
-    found=[]
-    for e in efforts:
-        record=evidence.get(profile_key({**p,'effort':e}),{})
-        try:fresh=0<=(now-datetime.fromisoformat(record['verified_at'])).total_seconds()<=7*86400
-        except (KeyError,ValueError,TypeError):fresh=False
-        if fresh and identity and record.get('identity')==identity and record.get('dispatch_id'):found.append(e)
+    efforts = ("low","medium","high") if p["effort_mode"]=="flag" else (p["effort"],)
+    evidence = load_object(state/"model-evidence.json")
+    identity = tool_identity(p["agent"],config)
+    catalog = load_object(state/model_catalog.FILE)
+    found = []
+    for effort in efforts:
+        candidate = {**p,"effort":effort}
+        info = model_catalog.lookup(catalog,candidate)
+        if not model_catalog.exclusion(info) and verification_status(candidate,evidence,identity,info) == "verified":
+            found.append(effort)
     return found
 
 
@@ -374,31 +377,63 @@ def tool_identity(agent, config):
     return {'path':executable,'mtime_ns':stat.st_mtime_ns,'size':stat.st_size}
 
 
-def _verification_reason(p, evidence, config):
-    record=evidence.get(profile_key(p),{})
-    try:
-        age=(datetime.now(timezone.utc)-datetime.fromisoformat(record['verified_at'])).total_seconds()
-        fresh=0 <= age <= 7*86400
-    except (KeyError,ValueError,TypeError):
-        fresh=False
-    identity=tool_identity(p['agent'],config)
-    if not fresh or identity is None or record.get('identity')!=identity or not record.get('dispatch_id'):
-        return 'missing, stale, or changed-runtime smoke-test evidence'
+def _verification_reason(p, evidence, config, catalog):
+    info = model_catalog.lookup(catalog,p)
+    mismatch = model_catalog.exclusion(info)
+    if mismatch:
+        return mismatch
+    status = verification_status(p,evidence,tool_identity(p["agent"],config),info)
+    if status != "verified":
+        return "smoke-test evidence: " + status
     return None
 
 
-def _matching_profile(profiles, agent, model, effort, preferred_mode=None):
-    matches=[]
-    for name,p in profiles.items():
-        if p['agent']==agent and p['model']==model and p['effort']==effort:
-            matches.append((name,p))
-    if not matches:
-        return None,None
-    if preferred_mode:
-        for name,p in matches:
-            if p['effort_mode']==preferred_mode:
-                return name,p
-    return matches[0]
+def _resolve_explicit(profiles, baseline, profile, agent, model, effort):
+    """Resolve the requested model before applying effort. Keep that model's quota policy."""
+    selected = profile or baseline
+    p = profiles[selected]
+    if profile and ((agent and agent!=p["agent"]) or (model and model!=p["model"])):
+        raise ValueError("--profile conflicts with the requested agent or model")
+    if model and not profile:
+        matches = [(n, row) for n,row in profiles.items()
+                   if row["model"]==model and (not agent or row["agent"]==agent)]
+        if not agent and len({row["agent"] for n,row in matches}) > 1:
+            raise ValueError("multiple tools provide this model, specify --agent")
+        if not matches:
+            return None,None
+        # For flag tools, an explicit effort wins. Without it prefer the task's
+        # usual effort if verified, then the configured profile default.
+        matches.sort(key=lambda pair:(pair[1]["effort"] != (effort or p["effort"]),
+                                      pair[0] != selected))
+        selected,p = matches[0]
+        if not effort and p["agent"] in ("pi","omp") and profiles[baseline]["effort"] in ("low","medium","high"):
+            effort = profiles[baseline]["effort"]
+    if effort:
+        if p["effort_mode"]=="none":
+            return None,None
+        p = {**p,"effort":effort}
+    validate_profile(selected,p)
+    return selected,p
+
+
+def _prior_upgrade(prior, profiles, failure, settled, task_type):
+    if not isinstance(prior,dict) or not prior:
+        return None
+    previous = prior.get("profile")
+    if not isinstance(previous,str) or previous not in profiles:
+        return None
+    if (failure!="quality" or not settled or prior.get("status")!="ready" or
+        type(prior.get("upgrades")) is not int or prior["upgrades"]!=0 or prior.get("explicit") is not False or
+        prior.get("task_type",task_type)!=task_type):
+        return None
+    original = profiles[previous]
+    if any(prior.get(k) != original[k] for k in ("agent","model","effort_mode")):
+        return None
+    if prior.get("effort") != original["effort"] and prior.get("effort") != prior.get("selected_effort"):
+        return None
+    if prior.get("launch_args") != launch_args({**original,"effort":prior.get("effort")}):
+        return None
+    return original.get("upgrade")
 
 
 def launch_args(p):
@@ -420,150 +455,99 @@ def _blocked(reason, explicit=False):
     return {'status':'blocked','reason':reason,'rejected':[],'explicit':explicit,'upgrades':0}
 
 
-def route_base(config, state, task_type, complexity='normal', profile=None, model=None,
-          effort=None, agent=None, prior=None, failure=None, settled=False, implementation_agent=None):
-    profiles,routes=routing_config(config)
-    explicit=bool(profile or model or effort or agent)
-    selected=None
+def route_base(config, state, task_type, complexity="normal", profile=None, model=None,
+               effort=None, agent=None, prior=None, failure=None, settled=False, implementation_agent=None):
+    profiles,routes = routing_config(config)
+    if task_type not in routes or (profile is not None and profile not in profiles):
+        raise ValueError("unknown task type/profile")
+    explicit = any(v is not None for v in (profile,model,effort,agent))
+    if any(v is not None and not v.strip() for v in (profile,model,effort,agent)):
+        raise ValueError("explicit profile, agent, model and effort must be nonempty")
+    names = candidate_names(config,task_type,complexity)
+    baseline = names[0]
+    catalog = load_object(state/model_catalog.FILE)
+    evidence = load_object(state/"model-evidence.json")
+    tool_request = agent is not None and profile is None and model is None
+    automatic = not explicit or tool_request
+    choices = []
+    missing = None
     if prior is not None:
-        if not isinstance(prior,dict) or not prior:
-            return _blocked('prior history is missing or empty',explicit)
-        previous=prior.get('profile');upgrades=prior.get('upgrades')
-        if not isinstance(previous,str) or previous not in profiles or type(upgrades) is not int or upgrades<0:
-            return _blocked('prior history is incomplete or invalid',explicit)
-        if failure!='quality' or not settled or upgrades>=1 or prior.get('explicit'):
-            return _blocked('upgrade requires settled quality failure, no prior upgrade, and no explicit override',explicit)
-        selected=profiles[previous].get('upgrade')
-        if not selected:
-            return _blocked('no approved upgrade',explicit)
-    elif profile is not None:
-        if profile not in profiles:
-            raise ValueError('unknown task type/profile')
-        selected=profile
-    else:
-        selected='deep' if complexity=='complex' and task_type!='review' else routes.get(task_type)
-        if selected not in profiles:
-            raise ValueError('unknown task type/profile')
-    evidence=read_json(state/'model-evidence.json',{})
-    if agent and not profile and not model and not effort:
-        names=[]
-        if task_type in routes:
-            baseline='deep' if complexity=='complex' and task_type!='review' else routes[task_type]
-            approved=candidate_config(config,profiles,routes).get(task_type,[])
-            names=[n for n in dict.fromkeys([baseline]+approved) if profiles[n]['agent']==agent]
-        if not names:
-            return _blocked('no approved profile for agent: '+agent,True)
-        rejected=[]
-        for candidate in names:
-            p=dict(profiles[candidate])
-            reason=None
-            if prior is None and not automatic_effort_ok(p):
-                reason='automatic effort exceeds high'
-            if not reason:
-                reason=_verification_reason(p,evidence,config)
-            if not reason:
-                reason=quota_gate(config,state,p)
-            if reason:
-                rejected.append({'profile':candidate,'reason':reason});continue
-            return _ready_result(candidate,p,task_type,complexity,rejected,True,prior is not None,implementation_agent)
-        return {'status':'blocked','reason':'no verified compatible profile','rejected':rejected,'explicit':True,'upgrades':0}
-    if profile is None and prior is None and explicit:
-        p=dict(profiles[selected])
-        target_agent=agent or p['agent']
-        target_model=model or p['model']
-        agent_changed=target_agent!=p['agent']
-        if target_agent=='opencode':
+        upgrade = _prior_upgrade(prior,profiles,failure,settled,task_type)
+        if not upgrade or explicit:
+            return _blocked("upgrade requires a complete, settled quality failure and one approved upgrade",explicit)
+        choices = [(upgrade,profiles[upgrade])]
+    elif failure or settled:
+        return _blocked("missing prior route",explicit)
+    elif tool_request:
+        for name in names:
+            p = profiles[name]
+            if p["agent"]!=agent:
+                continue
             if effort:
-                return _blocked('opencode does not support --effort; use a profile with effort_mode none',True)
-            target_effort,target_mode='default','none'
-        elif agent_changed:
-            if target_agent in ('pi','omp'):
-                target_effort=effort or (p['effort'] if p['effort'] in ('low','medium','high') else 'high')
-            else:
-                target_effort=effort or (p['effort'] if p['effort'] in EFFORTS else 'medium')
-            target_mode='flag'
-        else:
-            target_effort=effort or p['effort']
-            target_mode=p['effort_mode']
-        matched_name,matched=None,None
-        if agent is not None or model is not None or effort is not None:
-            matched_name,matched=_matching_profile(profiles,target_agent,target_model,target_effort,target_mode)
-        if matched is not None:
-            selected=matched_name;p=dict(matched)
-        else:
-            if agent_changed:
-                for key in ('quota_groups','require_quota','fallback','upgrade'):
-                    p.pop(key,None)
-                p['agent']=agent
-            elif agent is not None:
-                p['agent']=agent
-            if model is not None:
-                p['model']=model
-            if target_agent=='opencode':
-                p['effort']='default';p['effort_mode']='none'
-            else:
-                if effort is not None or agent_changed:
-                    p['effort']=target_effort
-                if agent_changed:
-                    p['effort_mode']=target_mode
-        validate_profile(selected,p)
-    elif profile is None and prior is None:
-        p=dict(profiles[selected])
+                if p["effort_mode"]=="none" or (p["effort_mode"]=="embedded" and p["effort"]!=effort):
+                    continue
+                p = {**p,"effort":effort}
+                validate_profile(name,p)
+            choices.append((name,p))
+        if not choices:
+            return _blocked("no approved compatible profile for agent: "+agent,True)
+    elif explicit:
+        name,p = _resolve_explicit(profiles,baseline,profile,agent,model,effort)
+        if p is None:
+            return _blocked("no compatible profile for the requested model or effort",True)
+        choices = [(name,p)]
     else:
-        p=dict(profiles[selected])
-        target_agent=agent or p['agent']
-        agent_changed=target_agent!=p['agent']
-        if agent=='opencode' and effort:
-            return _blocked('opencode does not support --effort; use a profile with effort_mode none',True)
-        if agent_changed:
-            for key in ('quota_groups','require_quota','fallback','upgrade'):
-                p.pop(key,None)
-            p['agent']=target_agent
-            if target_agent=='opencode':
-                p['effort']='default';p['effort_mode']='none'
-            elif target_agent in ('pi','omp'):
-                p['effort']=effort or (p['effort'] if p['effort'] in ('low','medium','high') else 'high')
-                p['effort_mode']='flag'
-            else:
-                p['effort']=effort or (p['effort'] if p['effort'] in EFFORTS else 'medium')
-                p['effort_mode']='flag'
-        elif effort is not None:
-            p['effort']=effort
-        if model is not None:
-            p['model']=model
-        validate_profile(selected,p)
-    rejected=[];seen=set();first=True
-    while selected and selected not in seen:
-        seen.add(selected)
-        if not first:
-            p=dict(profiles[selected])
-            validate_profile(selected,p)
-        first=False
-        reason=None
-        if not explicit and not automatic_effort_ok(p):
-            reason='automatic effort exceeds high'
-        if not reason:
-            reason=_verification_reason(p,evidence,config)
+        missing = model_catalog.exclusion(model_catalog.lookup(catalog,profiles[baseline]))
+        if missing:
+            # Only approved profiles may replace a model absent from the local catalog.
+            alternatives = names[1:]
+            if task_type=="review" and implementation_agent:
+                alternatives.sort(key=lambda n:profiles[n]["agent"]==implementation_agent)
+            choices = [(n,profiles[n]) for n in [baseline,*alternatives]]
+        else:
+            name = baseline
+            while name:
+                choices.append((name,profiles[name]))
+                name = profiles[name].get("fallback")
+
+    rejected = []
+    for name,p in choices:
+        reason = None
+        if automatic and not effort and not automatic_effort_ok(p):
+            reason = "automatic effort exceeds high"
+        reason = reason or _verification_reason(p,evidence,config,catalog)
+        if not reason and automatic:
+            reason = quota_gate(config,state,p)
         if reason:
-            rejected.append({'profile':selected,'reason':reason})
-            if explicit or prior is not None:break
-            selected=p.get('fallback');continue
-        return _ready_result(selected,p,task_type,complexity,rejected,explicit,prior is not None,implementation_agent)
-    return {'status':'blocked','reason':'no verified compatible profile','rejected':rejected}
+            rejected.append({"profile":name,"reason":reason})
+            continue
+        result = _ready_result(name,p,task_type,complexity,rejected,explicit,prior is not None,implementation_agent)
+        result["task_type"] = task_type
+        if len(choices)>1 and (tool_request or not explicit and missing):
+            result["eligible_alternatives"] = [n for n,row in choices if n!=name]
+        return result
+    return {**_blocked("no verified compatible profile",explicit),"rejected":rejected,"launch_args":[]}
 
 
-def route(config, state, task_type, complexity='normal', profile=None, model=None,
+def route(config, state, task_type, complexity="normal", profile=None, model=None,
           effort=None, agent=None, prior=None, failure=None, settled=False, implementation_agent=None):
-    base=route_base(config,state,task_type,complexity,profile,model,effort,agent,prior,failure,settled,implementation_agent)
-    def gated(result):
-        gate=quota_gate(config,state,result) if result.get('status')=='ready' and not result.get('explicit') else None
-        return {**result,'status':'blocked','launch_args':[],'reason':gate} if gate else result
+    base = route_base(config,state,task_type,complexity,profile,model,effort,agent,
+                      prior,failure,settled,implementation_agent)
+    other_names = base.pop("eligible_alternatives",None)
+    tool_request = agent is not None and profile is None and model is None
     def alternative(name):
-        result=route_base(config,state,task_type,complexity,profile=name,implementation_agent=implementation_agent)
-        if result.get('status')=='ready' and not automatic_effort_ok(result):
-            return {**result,'status':'blocked','launch_args':[],'reason':'automatic effort exceeds high'}
-        return gated({**result,'explicit':False})
-    return usage.select(gated(base),config,state,task_type,alternative)
+        result = route_base(config,state,task_type,complexity,profile=name,
+                            effort=effort if tool_request else None,implementation_agent=implementation_agent)
+        if result.get("status") == "ready":
+            gate = quota_gate(config,state,result)
+            if gate or not automatic_effort_ok(result):
+                return _blocked(gate or "automatic effort exceeds high")
+        return {**result,"explicit":False}
+    if other_names is not None:
+        policy = {**config,"usage":{**config.get("usage",{}),"alternatives":{task_type:other_names}}}
+        selected = usage.select({**base,"explicit":False},policy,state,task_type,alternative,compare_effort=False)
+        return {**selected,"explicit":tool_request}
+    return usage.select(base,config,state,task_type,alternative)
 
 
 def orca_read(config, *args):

@@ -136,6 +136,42 @@
       "quota_groups": [
         "grok"
       ]
+    },
+    "gemini-neon": {
+      "agent": "agy",
+      "model": "gemini-4-neon-high",
+      "effort": "high",
+      "effort_mode": "embedded",
+      "quota_groups": [
+        "Gemini Models"
+      ]
+    },
+    "gemini-carbon": {
+      "agent": "agy",
+      "model": "gemini-4-carbon",
+      "effort": "medium",
+      "effort_mode": "flag",
+      "quota_groups": [
+        "Gemini Models"
+      ]
+    },
+    "gemini-helium": {
+      "agent": "agy",
+      "model": "gemini-helium",
+      "effort": "medium",
+      "effort_mode": "flag",
+      "quota_groups": [
+        "Gemini Models"
+      ]
+    },
+    "gemini-hydrogen": {
+      "agent": "agy",
+      "model": "gemini-4-hydrogen",
+      "effort": "high",
+      "effort_mode": "flag",
+      "quota_groups": [
+        "Gemini Models"
+      ]
     }
   },
   "routes": {
@@ -149,12 +185,18 @@
   "candidates": {
     "simple": [
       "light",
+      "gemini-carbon",
+      "gemini-helium",
       "gemini-flash",
       "grok-4.5",
       "standard"
     ],
     "implementation": [
       "standard",
+      "gemini-neon",
+      "gemini-hydrogen",
+      "gemini-carbon",
+      "gemini-helium",
       "deep",
       "gemini-flash",
       "gemini-argon",
@@ -170,6 +212,10 @@
     ],
     "test": [
       "standard",
+      "gemini-neon",
+      "gemini-hydrogen",
+      "gemini-carbon",
+      "gemini-helium",
       "deep",
       "gemini-flash",
       "gemini-argon",
@@ -185,6 +231,8 @@
     ],
     "design": [
       "deep",
+      "gemini-neon",
+      "gemini-hydrogen",
       "gemini-argon",
       "agy-claude-opus",
       "agy-claude-sonnet",
@@ -197,6 +245,10 @@
     ],
     "debug": [
       "deep",
+      "gemini-neon",
+      "gemini-hydrogen",
+      "gemini-carbon",
+      "gemini-helium",
       "gemini-argon",
       "gemini-flash",
       "agy-claude-opus",
@@ -212,6 +264,8 @@
     ],
     "review": [
       "review",
+      "gemini-neon",
+      "gemini-hydrogen",
       "gemini-argon",
       "agy-claude-opus",
       "agy-claude-sonnet",
