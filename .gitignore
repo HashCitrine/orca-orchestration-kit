@@ -6,3 +6,8 @@ credentials.json
 usage.json
 model-evidence.json
 setup-observation.json
+setup-observations.json
+model-catalog.json
+.state.lock
+.config/orca-orchestration-kit/
+.ruff_cache/

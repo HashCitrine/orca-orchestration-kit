@@ -2,6 +2,7 @@
 """Small Jev client for the official TypeSafe API; credentials and request bodies are never logged."""
 
 import argparse
+import http.client
 import getpass
 import json
 import os
@@ -102,6 +103,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def http_error_category(code):
+    if 500 <= code < 600:
+        return "server_error"
+    return {401: "authentication_failed", 403: "access_denied", 408: "timeout",
+            429: "rate_limited"}.get(code, "api_error")
+
+
 def evaluate(payload):
     payload = validate_request(payload)
     key, _ = credential()
@@ -113,11 +121,11 @@ def evaluate(payload):
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
             result = json.load(response)
     except urllib.error.HTTPError as error:
-        category = {401: "authentication_failed", 403: "access_denied", 429: "rate_limited"}.get(error.code, "api_error")
+        category = http_error_category(error.code)
         raise JevError(f"{category}: HTTP {error.code}; no automatic retry") from None
     except (socket.timeout, TimeoutError):
         raise JevError("timeout: 30-second limit; no automatic retry") from None
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
         raise JevError("connection_failed: check connectivity; no automatic retry") from None
     except (ValueError, UnicodeError):
         raise JevError("invalid_data: request or response could not be encoded or decoded") from None

@@ -4,7 +4,7 @@
 
 ## 기존 설정 확인과 제공자 선택
 
-`python scripts/decision.py status`는 API 호출 없이 기존 Jev 인증과 OPENAI_API_KEY 존재를 확인한다. configured는 인증 존재만 뜻하며 실제 접근 가능 여부는 미확인이다. 새 계정이나 키 설정을 강요하지 않는다. 키를 채팅·명령 인자·config.json에 넣지 않는다. Codex/ChatGPT 로그인 토큰을 API 키로 재사용하지 않는다.
+`python3 scripts/decision.py status`는 API 호출 없이 기존 Jev 인증과 OPENAI_API_KEY 존재를 확인한다. configured는 인증 존재만 뜻하며 실제 접근 가능 여부는 미확인이다. 새 계정이나 키 설정을 강요하지 않는다. 키를 채팅·명령 인자·config.json에 넣지 않는다. Codex/ChatGPT 로그인 토큰을 API 키로 재사용하지 않는다.
 
 키트의 `~/.config/orca-orchestration-kit/config.json`에 다음 항목을 선택적으로 추가한다.
 
@@ -14,10 +14,10 @@
 
 GPT 우선 자동 전환은 `{"decision": {"provider": "auto-openai"}}`로 설정한다.
 
-- auto(미지정 기본값): Jev 인증이 있으면 Jev, 없고 OpenAI 인증이 있으면 OpenAI, 모두 없으면 조정자 판단.
-- auto-openai: OpenAI 우선, 실패 시 인증이 있는 Jev로 한 번 전환. OpenAI 인증이 없으면 Jev를 사용.
-- jev/openai: 해당 제공자만 사용. 인증·API 실패 시 자동 전환하지 않는다.
-- none: 외부 판단 호출 없이 조정자가 판단.
+- `auto`는 Jev 인증이 있으면 Jev를 우선한다. OpenAI만 설정되어 있으면 OpenAI로 시작한다.
+- `auto-openai`는 OpenAI를 우선한다. Jev만 설정되어 있으면 Jev로 시작한다.
+- `jev`와 `openai`는 한 제공자만 사용한다.
+- `none`이거나 인증이 없으면 외부 호출 없이 조정자가 판단한다.
 
 현재 요청의 명시 제공자는 `--provider auto|auto-openai|jev|openai|none`으로 반영하며 설정보다 우선한다. status의 selected_provider와 선택 이유를 사용자에게 설명한다. Jev 인증 방식은 [Jev 안내](jev.md)를 따른다. OpenAI는 OPENAI_API_KEY 환경변수만 사용한다.
 
@@ -53,6 +53,8 @@ OpenAI는 공식 [Decisions API](https://developers.openai.com/api/docs/guides/d
 
 성공 JSON은 status=succeeded, provider, 실제 응답 model, 질문 이름별 answers, usage, raw(제공자 원본 응답), attempts를 포함한다. OpenAI answers는 원래 type인 predicate/choice/score를 유지한다. 원본 확률·점수·confidence를 보존하며 별도 공통 신뢰도로 변환하지 않는다. predicate의 probability는 조건이 참일 확률, score는 단계 인덱스의 확률 가중 평균이다. Jev의 답 구조는 기존 그대로 유지한다.
 
-auto는 Jev → OpenAI, auto-openai는 OpenAI → Jev 순서로 인증이 있는 제공자를 사용하며 실패 시 한 번 대체 호출한다. 같은 제공자 재시도는 하지 않는다. 명시 제공자는 전환하지 않는다. HTTP/인증/네트워크/형식 오류나 거부, 질문 누락은 정상 판단으로 쓰지 않는다. 외부 판단을 쓸 수 없으면 status=coordinator_required, provider=none, 실패 범주별 attempts를 반환하고 종료 코드는 1이다. none이나 인증 부재도 같은 상태로 조정자 판단을 요청한다. status 명령은 조회 성공 시 0이다.
+자동 모드에서 시간 초과, 연결 실패, 요청 제한(HTTP 429), 서버 오류(5xx)가 발생할 때만 다른 설정된 제공자로 같은 최소 발췌를 한 번 전송할 수 있다. 제공자 전용 모델 이름은 전달하지 않는다. 거절, 인증·권한 오류, 잘못된 모델·입력, 응답 형식 오류, 질문 누락이나 미분류 오류에는 전환하지 않는다. 같은 제공자에게 재시도하지 않는다.
+
+외부 판단을 쓸 수 없으면 `status=coordinator_required`, `provider=none`, 실패 범주별 `attempts`를 반환하고 종료 코드는 1이다. 인증 부재와 비활성화도 같은 상태로 조정자 판단을 요청한다. status 명령은 조회 성공 시 0이다.
 
 조정자는 실패 및 대체 사실을 사용자에게 설명하고, 판단 API에 의존하지 않는 기존 기준으로 진행한다. 임의 확률 임계값으로 워커 실행·정리·권한 변경을 자동 수행하지 않는다. 기존 `jev.py`의 직접 명령과 동작은 변경하지 않는다.

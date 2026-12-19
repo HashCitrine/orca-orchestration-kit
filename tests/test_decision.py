@@ -1,4 +1,5 @@
 import copy
+import http.client
 import importlib.util
 import io
 import json
@@ -106,8 +107,9 @@ class DecisionTests(unittest.TestCase):
     def test_http_errors_timeouts_and_invalid_json(self):
         errors = [(urllib.error.HTTPError(decision.OPENAI_ENDPOINT, code, 'private', {}, None), category)
                   for code, category in [(401, 'authentication_failed'), (403, 'access_denied'),
-                                         (429, 'rate_limited'), (302, 'api_error')]]
-        errors += [(TimeoutError('private'), 'timeout'), (urllib.error.URLError('private'), 'connection_failed')]
+                                         (429, 'rate_limited'), (503, 'server_error'), (302, 'api_error')]]
+        errors += [(TimeoutError('private'), 'timeout'), (urllib.error.URLError('private'), 'connection_failed'),
+                   (http.client.IncompleteRead(b'private'), 'connection_failed')]
         with patch.dict(os.environ, {'OPENAI_API_KEY': 'private-key'}):
             for error, category in errors:
                 with self.subTest(category=category), patch.object(decision.urllib.request, 'build_opener') as opener:
@@ -133,6 +135,11 @@ class DecisionTests(unittest.TestCase):
             self.assertEqual(result['raw'], raw)
             gpt_call.assert_not_called()
             jev_call.side_effect = decision.jev.JevError('authentication_failed: private-key')
+            stopped = decision.evaluate(payload)
+            self.assertEqual(stopped['status'], 'coordinator_required')
+            self.assertEqual(len(stopped['attempts']), 1)
+            gpt_call.assert_not_called()
+            jev_call.side_effect = decision.jev.JevError('rate_limited: private-key')
             announcements = []
             result = decision.evaluate(payload, announce=lambda *args: announcements.append(args))
             self.assertEqual(result['status'], 'succeeded')

@@ -1,20 +1,16 @@
 # 진행 현황
 
-## 현재 상태 (2026-11-15)
+## v1.0.0 (2026-12-19)
 
-한눈에 보는 스냅샷이다. 상세 근거는 [검증 결과](VALIDATION.md), 다음 작업은 [구현 계획](PLAN.md#2026-11-15-현재-상태와-다음-작업)을 따른다.
+- 선택적 설치와 드라이런, 공유 경로 소유권, 이전 manifest 이전, 변경 충돌과 중단 복구를 지원한다.
+- 도구별 사전 관찰과 실행 영수증을 대조한다. 모델 목록 조회 실패·모델 부재·검증 만료·한도 보호를 구분한다.
+- 사용량 갱신 순서를 보존하고 확인된 보호 한도를 유지한다. 보조 판단의 제공자 전환은 일시 오류에만 허용한다.
+- macOS에서 Claude·agy·OMP가 독립 작업 공간에서 구현했다. 세션 회수와 임시 작업 공간 제거를 확인했다.
+- [검증 결과](VALIDATION.md)와 [남은 실증](PLAN.md)을 구분한다.
 
-- 코드·배포: OMP 지원 커밋 `eb4e1fa`(`Support OMP worker`)가 `origin/main`에 있다. GitHub Actions run 43640377796에서 macOS/Linux/Windows × Python 3.9/3.13 6개 작업이 모두 success였고 로컬 unittest는 65개다.
-- 지원 에이전트 7종과 Orca id: Claude(`claude`), Codex(`codex`), AGY(`antigravity`), Grok(`grok`), OpenCode(`opencode`), Pi(`pi`), OMP(`omp`).
-- 스킬 설치: 7개 root에 `managed_files` 91개(7 × 13)가 설치돼 있다.
-- 검증 현황: 로컬 `model-evidence.json`은 preflight에서 12개였고 `omp-haiku` 등록 후 13개다. 여섯 작업 유형의 `route --candidates`에서 ready는 `grok-4.7` 하나이고 blocked는 14개다. OMP는 `omp-haiku`(model `anthropic/claude-haiku-5-5`, effort `medium`, `effort_mode` `flag`)를 OMP-LIVE-001에서 검증했고 Dispatch는 `ctx_4a679fc9ba52`다.
-- 사용량: Codex·Claude·AGY·Grok은 자동 집계, OpenCode·Pi·OMP는 unknown이라 `usage set`으로 수동 입력한다.
-- 미검증: Windows/Linux/WSL 실제 실행, AGY 조정자 역할, Jev 실제 API 호출, Entire 실제 세션 수집.
-- 다음 작업: [구현 계획](PLAN.md#2026-11-15-현재-상태와-다음-작업)의 2026-11-15 체크리스트를 따른다.
+## 2026-11-05 Entire 선택형 연동
 
-## 2026-11-05: Entire 선택형 연동
-
-스킬·문서·템플릿 구현 및 로컬 훅/코드 푸시 검증 완료, 실제 단일 Codex CLI 수집 실증은 미완료. Entire v0.12.2의 로컬 설정과 기존 Git 훅 연결을 독립 저장소에서 확인했고 원본·관련 전역 설정 해시가 유지됐다. 로컬 테스트 57개 및 스킬 형식 검사 통과, 아스트라 독립 8개 시나리오 검토의 문구 보강을 반영했다. 현재 Windows의 Codex 프로필 검증 근거가 없어 route가 blocked이며 usage는 unknown, Codex 훅 신뢰는 trust_review_needed다. 작업자를 실행하지 않았으므로 수집·종료 후 재조회·실제 기록 전송 억제 성공을 주장하지 않는다. [후속 TODO](PLAN.md#entire-선택형-연동과-후속-todo)에 1차 잔여와 다음 회차 범위를 구분했다.
+초기 훅 설치 시험 이후 별도 브랜치에서 Windows 단일 Codex 세션 수집과 회수 뒤 재조회를 확인했다. [실증 요약](entire-live-validation.md)을 참고한다.
 
 ## 2026-11-05: 조정자 컨텍스트 관리
 
