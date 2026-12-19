@@ -105,9 +105,9 @@ python3 kit.py route --task-type implementation --agent codex
 
 ### 보조 판단은 나중에 추가해도 됩니다
 
-처음에는 별도 판단 API 없이 진행해도 됩니다. 기존 Jev 또는 OpenAI API 인증이 있으면 [보조 판단 안내](../skills/orca-team/references/decision.md)의 `decision.py status`로 확인하세요. 기본 auto는 Jev 우선이며 OpenAI만 설정되어 있으면 GPT Decisions를 사용합니다. 모두 없으면 조정자가 판단합니다. Jev 설정은 [기존 안내](../skills/orca-team/references/jev.md)를 따르고 OpenAI는 OPENAI_API_KEY 환경변수를 사용합니다. Codex 로그인만으로 이 API 인증이 되지는 않습니다. 키를 채팅이나 설정 파일에 넣지 마세요.
+처음에는 별도 판단 API 없이 진행해도 됩니다. `python3 skills/orca-team/scripts/decision.py status`는 API 호출 없이 설정을 확인합니다. 기존 `auto`는 [Jev](../skills/orca-team/references/jev.md)를, `auto-openai`는 GPT Decisions를 우선합니다. 다른 제공자로 한 번 전환할 수 있는 경우는 일시적인 연결·시간 초과·요청 제한·서버 오류입니다. `jev`와 `openai`는 지정한 제공자만 사용하며 `none`은 판단을 끕니다. 인증 키를 채팅이나 키트 설정 파일에 넣지 마세요.
 
-config.json의 `decision.provider`를 auto·jev·openai·none 중 선택하거나 현재 요청의 제공자를 `--provider`로 지정합니다. 호출 전 전송 발췌와 auto의 대체 전송 가능성을 알립니다. auto에서 Jev 실패 시 설정된 GPT에 한 번 대체 요청하며, 명시 제공자는 전환하지 않습니다. 이후 실패하면 일반 도구와 조정자 판단으로 계속 진행합니다.
+외부 서비스 없이 확인하려면 `python3 skills/orca-team/scripts/decision.py discover`로 로컬 후보만 조회하세요. `auto-local`을 직접 선택하면 합성 검증을 통과한 한 모델만 사용합니다. 신뢰하는 서버가 없으면 조정자가 판단합니다. [보조 판단 안내](../skills/orca-team/references/decision.md)에 서버별 조건, 비용 제한, 입력과 결과 예시가 있습니다.
 
 ## 선택 사항: 사용량에 맞춰 배정하기
 

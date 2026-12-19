@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional Jev/OpenAI decision support; never logs credentials or request bodies."""
+"""Optional Jev, OpenAI and local model decisions with explicit provider boundaries."""
 
 import argparse
 import http.client
@@ -13,9 +13,15 @@ import sys
 import urllib.error
 import urllib.request
 
-import jev
+if __package__:
+    from . import decision_checks, decision_models, jev
+else:
+    # Use the same package as kit.py, including its quota/state lock implementation.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts import decision_checks, decision_models, jev
 
-PROVIDERS = ('auto', 'auto-openai', 'jev', 'openai', 'none')
+PROVIDERS = decision_models.PROVIDERS
+DecisionError = decision_models.DecisionError
 OPENAI_ENDPOINT = 'https://api.openai.com/v1/decisions'
 OPENAI_MODEL = 'gpt-6-luna'
 
@@ -25,19 +31,15 @@ OPENAI_MODEL = 'gpt-6-luna'
 TRANSIENT_ERRORS = frozenset({'connection_failed', 'timeout', 'rate_limited', 'server_error'})
 
 
-class DecisionError(Exception):
-    pass
-
-
 def configured_provider(config):
-    section = config.get('decision', {})
-    if (not isinstance(section, dict) or set(section) - {'provider'}
-            or section.get('provider', 'auto') not in PROVIDERS):
-        raise DecisionError('invalid_config: decision.provider must be auto, auto-openai, jev, openai, or none')
-    return section.get('provider', 'auto')
+    if not isinstance(config, dict):
+        raise DecisionError('invalid_config: expected an object')
+    return decision_models.validate(config.get('decision', {}))
 
 
-def status(provider='auto'):
+def status(provider='auto', section=None):
+    if provider in decision_models.LOCAL:
+        return decision_models.offline(provider, {} if section is None else section)
     if provider not in PROVIDERS:
         raise DecisionError('invalid_provider')
     try:
@@ -167,6 +169,7 @@ def openai_evaluate(payload):
         with urllib.request.build_opener(jev.NoRedirect()).open(request, timeout=30) as response:
             result = json.load(response)
     except urllib.error.HTTPError as error:
+        jev.close_http_error(error)
         category = jev.http_error_category(error.code)
         raise DecisionError(category + ': HTTP ' + str(error.code)) from None
     except (socket.timeout, TimeoutError):
@@ -180,8 +183,11 @@ def openai_evaluate(payload):
             'usage': result['usage'], 'raw': result}
 
 
-def evaluate(payload, provider='auto', announce=None):
+def evaluate(payload, provider='auto', announce=None, section=None, state=None):
     validate_input(payload)
+    if provider in decision_models.LOCAL:
+        return decision_checks.run(provider, {} if section is None else section,
+                                   state=state, payload=payload, announce=announce)
     info = status(provider)
     selected = info['selected_provider']
     if selected == 'none':
@@ -219,37 +225,88 @@ def evaluate(payload, provider='auto', announce=None):
             'reason': 'decision providers failed; no automatic retry', 'attempts': attempts}
 
 
+def _payload(filename, local):
+    if not local:
+        if filename == '-':
+            return json.load(sys.stdin)
+        return json.loads(Path(filename).read_text(encoding='utf-8'))
+    if filename == '-':
+        stream = getattr(sys.stdin, 'buffer', sys.stdin)
+        data = stream.read(decision_models.MAX_BODY + 1)
+    else:
+        with Path(filename).open('rb') as stream:
+            data = stream.read(decision_models.MAX_BODY + 1)
+    if len(data) > decision_models.MAX_BODY:
+        raise DecisionError('input_too_large: local input file exceeds 32 KiB')
+    return decision_models.parse_json(data.decode('utf-8') if isinstance(data, bytes) else data)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['status', 'evaluate'])
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('command', choices=['status', 'discover', 'verify', 'evaluate'],
+                        help='offline status, local metadata, synthetic local check, or evaluation')
     parser.add_argument('--provider', choices=PROVIDERS)
-    parser.add_argument('--input', default='-')
+    parser.add_argument('--input', default=None, help='evaluate only, default stdin')
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument('--model', help='exact local model ID')
+    choice.add_argument('--structured-model', help='allow this named local chat model for this command')
+    parser.add_argument('--show-structured', action='store_true', help='discover only, list local chat models')
     parser.add_argument('--home', type=Path, default=Path.home())
     args = parser.parse_args()
     try:
         path = args.home / '.config/orca-orchestration-kit/config.json'
-        config = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-        if not isinstance(config, dict):
-            raise DecisionError('invalid_config: expected an object')
+        config = decision_models.parse_json(path.read_text(encoding='utf-8')) if path.exists() else {}
         configured = configured_provider(config)
+        section = config.get('decision', {})
         provider = args.provider if args.provider is not None else configured
-        if args.command == 'status':
-            result = status(provider)
-        else:
-            if args.input == '-':
-                payload = json.load(sys.stdin)
+        if args.input is not None and args.command != 'evaluate':
+            raise DecisionError('invalid_input: --input requires evaluate')
+        if args.show_structured and args.command != 'discover':
+            raise DecisionError('invalid_input: --show-structured requires discover')
+        if args.structured_model is not None:
+            section = decision_models.structured_override(provider, section, args.structured_model)
+            args.model = args.structured_model
+
+        def announce(candidate, fallback):
+            prefix = '앞선 판단 실패로 같은 발췌를 대체 전송' if fallback else '보조 판단 호출'
+            print(prefix + ' → ' + candidate, file=sys.stderr)
+
+        if args.command == 'discover':
+            # The diagnostic itself explicitly requests local metadata, never legacy API access.
+            if args.provider is None and provider not in (*decision_models.LOCAL, 'none'):
+                provider = 'auto-local'
+            if provider == 'none':
+                result = {'status': 'disabled', 'requested_provider': 'none',
+                          'selected_provider': 'none', 'selected_model': None, 'providers': {}}
             else:
-                payload = json.loads(Path(args.input).read_text(encoding='utf-8'))
-            def announce(candidate, fallback):
-                prefix = '앞선 판단 실패: 같은 발췌로 대체 호출' if fallback else '보조 판단 호출'
-                print(prefix + ' → ' + candidate, file=sys.stderr)
-            result = evaluate(payload, provider, announce)
+                result = decision_checks.discover(provider, section, args.model, path.parent,
+                                                  show_structured=args.show_structured)
+        elif args.command == 'verify':
+            if provider not in decision_models.LOCAL:
+                raise DecisionError('invalid_provider: verify requires an explicit local mode')
+            result = decision_checks.run(provider, section, state=path.parent, model=args.model, announce=announce)
+        elif args.command == 'status':
+            if args.model is not None:
+                raise DecisionError('invalid_model: offline status cannot select a model')
+            result = status(provider, section)
+        else:
+            local = provider in decision_models.LOCAL
+            payload = _payload(args.input if args.input is not None else '-', local)
+            if args.model is not None:
+                if not local or not isinstance(payload, dict) or payload.get('model', args.model) != args.model:
+                    raise DecisionError('invalid_model: use one consistent local model ID')
+                payload['model'] = args.model
+
+            result = evaluate(payload, provider, announce, section, path.parent)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))
         return 0 if result.get('status') != 'coordinator_required' else 1
     except DecisionError as error:
         print(str(error), file=sys.stderr)
-    except (ValueError, OSError, UnicodeError, TypeError):
-        print('local_error: check configuration and input JSON; no request retry', file=sys.stderr)
+    except (ValueError, OSError, UnicodeError, TypeError, RecursionError, OverflowError):
+        print('local_error: check configuration and input JSON, no request retry', file=sys.stderr)
     except (KeyboardInterrupt, EOFError):
         print('cancelled: no request retry', file=sys.stderr)
     return 1

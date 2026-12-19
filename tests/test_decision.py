@@ -123,6 +123,20 @@ class DecisionTests(unittest.TestCase):
                 with self.assertRaisesRegex(decision.DecisionError, 'invalid_response'):
                     decision.openai_evaluate(self.payload)
 
+    def test_http_error_streams_are_closed_without_printing_the_reason(self):
+        for call, error_type in [(decision.openai_evaluate, decision.DecisionError),
+                                 (decision.jev.evaluate, decision.jev.JevError)]:
+            stream = io.BytesIO(b'sensitive-error')
+            error = urllib.error.HTTPError("https://example.invalid", 403, 'private-detail', {}, stream)
+            with patch.dict(os.environ, {'OPENAI_API_KEY': 'secret', 'TYPESAFE_API_KEY': 'secret'}), \
+                    patch.object(decision.urllib.request, 'build_opener') as opener:
+                opener.return_value.open.side_effect = error
+                with self.assertRaisesRegex(error_type, '^access_denied') as captured:
+                    call(copy.deepcopy(self.payload))
+                self.assertTrue(stream.closed)
+                self.assertNotIn('private', str(captured.exception))
+                self.assertNotIn('sensitive', str(captured.exception))
+
     def test_auto_fallback_once_and_explicit_selection(self):
         raw = {'model': 'jev-latest', 'answers': {'ready': {'value': 0.7}}, 'usage': {}}
         payload = dict(self.payload, model='my-jev-model')

@@ -2,7 +2,7 @@
 name: orca-team
 description: Use Orca to coordinate coding agents only when the user explicitly requests a team, orchestration or parallel independent reviews. Supports Codex, Claude, agy, Grok, OpenCode, Pi and OMP. For ordinary requests, suggest team work only when useful and wait for an explicit request.
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Orca 팀 작업
@@ -38,4 +38,8 @@ metadata:
 
 ## 선택형 보조 판단
 
-필요할 때만 [보조 판단 안내](references/decision.md)를 읽고 `python3 scripts/decision.py status`로 기존 설정을 확인한다. 호출 전에 목적, 최소 발췌, 제공자와 전환 가능성을 알린다. 사용량·인증 정보를 보내지 않는다. 자동 모드는 일시적인 연결·서버·요청 제한 오류에만 다른 제공자로 한 번 전환한다. 거절이나 인증·입력 오류는 재전송하지 않는다. 외부 판단으로 권한이나 완료 여부를 결정하지 않는다.
+필요할 때만 [보조 판단 안내](references/decision.md)를 읽고 `python3 scripts/decision.py status`로 설정을 확인한다. 실제 호출 전에 목적, 최소 발췌, 제공자와 전환 가능성을 알린다. 비밀·사용량·인증 정보를 보내지 않는다.
+
+- 기존 `auto`와 `auto-openai`는 일시적인 연결·서버·요청 제한 오류에만 설정된 다른 제공자로 한 번 전환한다. 거절이나 인증·입력 오류는 재전송하지 않는다. `none`을 존중한다.
+- 로컬 판단을 허용한 환경에서는 `python3 scripts/decision.py discover`로 후보와 검증 상태를 확인한다. `auto-local`은 현재 목록을 대조하고 필요할 때 합성 문항으로 먼저 검사한다. 일반 모델의 구조화 출력은 사용자 허용이 필요하다. LM Link 등 원격 중계를 확인하고 로컬 전용 확인 설정을 임의로 켜지 않는다.
+- 로컬 판단이 실패하면 재전송 없이 조정자가 계속한다. 검증은 정확도를 보장하지 않는다. 보조 판단으로 권한이나 완료 여부를 결정하지 않는다.

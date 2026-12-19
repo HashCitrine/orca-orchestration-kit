@@ -60,8 +60,17 @@ v1은 기존 해시 목록을 읽고 소유 도구가 포함된 새 형식으로
 
 - 조정자 외의 동시 인원을 지정할 수 있습니다. 인원을 생략한 팀 요청이면 2명에서 시작해 독립 작업과 자원에 맞게 조절합니다. `max_workers`가 양의 정수이면 로컬 상한입니다.
 - [체크포인트](skills/orca-team/references/context-management.md)에 실행, 통합, 검증과 [정리](skills/orca-team/references/cleanup.md) 상태를 기록합니다. 공유 작업 공간과 기존 사용자 터미널은 보존합니다. 작업자와 전용 공간을 남기고 싶으면 요청에 명시하세요.
-- [보조 판단](skills/orca-team/references/decision.md)은 선택 사항입니다. `none`이면 외부 판단 요청을 보내지 않습니다. 자동 모드에서도 거절, 인증·입력 오류를 다른 제공자에게 재전송하지 않습니다.
+- [보조 판단](skills/orca-team/references/decision.md)은 선택 사항입니다. 기존 Jev·GPT Decisions 설정은 그대로 작동합니다. `none`은 판단을 끕니다. `auto-local`을 선택하면 Ollama·llama.cpp와 조건을 갖춘 LM Studio·vLLM에서 전용 모델을 찾습니다. 실패 시 클라우드로 전환하지 않습니다.
 - [Entire](skills/orca-team/references/entire.md)는 저장소별 선택 사항입니다. 키트 설치로 훅을 변경하지 않습니다. [Windows 단일 Codex 세션 실증](docs/entire-live-validation.md)의 범위를 확인하세요.
+
+### 로컬 의사결정 모델 찾기
+
+```sh
+python3 skills/orca-team/scripts/decision.py status
+python3 skills/orca-team/scripts/decision.py discover
+```
+
+`status`는 오프라인으로 동작합니다. `discover`는 로컬 모델 목록만 읽습니다. `verify --provider auto-local`은 선택된 모델을 공개 예문으로 시험합니다. `evaluate --provider auto-local --input request.json`은 필요할 때 이 검증을 먼저 합니다. 로컬 연산이 발생할 수 있습니다. [설정과 입력 예시](skills/orca-team/references/decision.md)에서 지원 조건과 일반 모델의 별도 허용 방법을 확인하세요.
 
 ## 검증과 기여
 

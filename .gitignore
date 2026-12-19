@@ -9,5 +9,7 @@ setup-observation.json
 setup-observations.json
 model-catalog.json
 .state.lock
+decision-checks.json
+.decision.lock
 .config/orca-orchestration-kit/
 .ruff_cache/

@@ -81,6 +81,20 @@ class CoordinatorTests(unittest.TestCase):
             )
             self.assertFalse(kit.verify_profile({}, self.state, 'standard', 'd')['changed'])
 
+    def test_immediate_bootstrap_has_an_earlier_observation_even_with_second_precision(self):
+        skill = self.home / '.codex/skills/orca-team/SKILL.md'
+        skill.parent.mkdir(parents=True)
+        skill.write_text("fixture", encoding="utf-8")
+        checks = {"orca_connected": True, "coordinator_terminal": "bound"}
+        with patch.object(kit, "runtime_check", return_value=checks):
+            result = kit.setup(self.home, {}, self.state, "codex", profile="standard")
+        started = datetime.now(timezone.utc).replace(microsecond=0)
+        self.assertIn("bootstrap_args", result["profile_details"]["standard"])
+        key = result["observation_id"]
+        self.assertEqual(kit.matching_observation(self.state, "codex", self.ident, started, key), key)
+        earlier = datetime.fromtimestamp(started.timestamp() - 2, timezone.utc)
+        self.assertIsNone(kit.matching_observation(self.state, "codex", self.ident, earlier, key))
+
     def test_failed_account_lookup_is_shared(self):
         with (
             patch.object(kit, 'orca_read', side_effect=ValueError('unavailable')) as reader,
