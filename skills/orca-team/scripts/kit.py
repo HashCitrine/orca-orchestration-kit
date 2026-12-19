@@ -33,10 +33,18 @@ def write_json(path, value):
     usage.atomic_json(path, value)
 
 
+def _is_user_home(home):
+    try:
+        return home.resolve() == Path.home().resolve()
+    except RuntimeError:
+        # A headless Windows process may have no USERPROFILE.
+        return False
+
+
 def home_env(home, env=None):
     if env is not None:
         return env
-    return os.environ if home.resolve() == Path.home().resolve() else {}
+    return os.environ if _is_user_home(home) else {}
 
 
 def roots(home, config, env=None):
@@ -64,7 +72,7 @@ def roots(home, config, env=None):
     for key, path in values.items():
         if not path.is_absolute() or ".." in path.parts:
             raise ValueError(f"skill_roots.{key} must be an absolute path without '..'")
-        if home.resolve() != Path.home().resolve() and home.resolve() not in path.resolve().parents:
+        if not _is_user_home(home) and home.resolve() not in path.resolve().parents:
             raise ValueError(f"skill_roots.{key} escapes --home")
     return values
 

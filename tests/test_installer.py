@@ -721,7 +721,7 @@ class FailureAtomicity(Base):
             calls['n'] += 1
             if calls['n'] == 3:
                 self.target('omp').write_text('edited while installing')
-                before['roots/omp/skills/orca-team/SKILL.md'] = ('file', b'edited while installing',
+                before[str(self.target('omp').relative_to(self.root))] = ('file', b'edited while installing',
                                                                   stat.S_IMODE(self.target('omp').stat().st_mode))
             return real(tmp, path)
         with patch.object(installer, '_publish', wrapper):
@@ -830,7 +830,7 @@ class V0Migration(Base):
                 path = self.target(a, rel)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
-                files[str(path)] = sha(text.encode())
+                files[str(path)] = sha(path.read_bytes())
         self.state.mkdir(parents=True, exist_ok=True)
         (self.state/'manifest.json').write_text(json.dumps(files), encoding='utf-8')
         return files
